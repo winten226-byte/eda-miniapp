@@ -8,13 +8,19 @@
 from __future__ import annotations
 
 import argparse
+import html as html_lib
 import json
 import os
 import socket
 import sys
 import threading
+import time
+import urllib.error
+import urllib.request
 import webbrowser
+from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from price_finder import (
@@ -24,6 +30,7 @@ from price_finder import (
     resolve_location,
     search_sales,
 )
+from stats_store import parse_admin_ids
 
 HOST = "0.0.0.0"
 PORT = 8000
@@ -52,6 +59,91 @@ SALE_CLASS = {
     "packed": "tag-packed",
 }
 
+FEEDBACK_CATEGORIES = {
+    "idea": "💡 Ідея",
+    "bug": "🐛 Несправність",
+    "other": "✍️ Інше",
+}
+
+# Обмеження проти спаму публічної форми відгуків.
+FEEDBACK_WINDOW = 600  # секунд
+FEEDBACK_MAX = 10  # повідомлень з однієї адреси за вікно
+_feedback_lock = threading.Lock()
+_feedback_hits: dict[str, list[float]] = defaultdict(list)
+
+
+def feedback_allowed(address: str) -> bool:
+    """Пропускає не більше FEEDBACK_MAX відгуків за FEEDBACK_WINDOW секунд."""
+    now = time.time()
+    key = address or "unknown"
+    with _feedback_lock:
+        stamps = [stamp for stamp in _feedback_hits.get(key, []) if now - stamp < FEEDBACK_WINDOW]
+        if len(stamps) >= FEEDBACK_MAX:
+            _feedback_hits[key] = stamps
+            return False
+        stamps.append(now)
+        _feedback_hits[key] = stamps
+        return True
+
+
+def _bot_token() -> str:
+    """Токен бота: змінна оточення або локальний bot_token.txt."""
+    token = (os.getenv("BOT_TOKEN") or "").strip()
+    if token:
+        return token
+    token_file = Path(__file__).resolve().parent / "bot_token.txt"
+    try:
+        if token_file.exists():
+            return token_file.read_text(encoding="utf-8-sig").strip()
+    except OSError as exc:
+        print(f"[feedback] Не вдалося прочитати bot_token.txt: {exc}", flush=True)
+    return ""
+
+
+def notify_admins(category: str, text: str, name: str, username: str, user_id: str) -> tuple[bool, str]:
+    """Надіслати відгук адміністраторам через Telegram Bot API.
+
+    Працює незалежно від того, як відкрито Mini App (кнопка, меню чи пряме
+    посилання), тому не покладається на ``Telegram.WebApp.sendData()``.
+    """
+    token = _bot_token()
+    if not token:
+        return False, "no_token"
+    admins = parse_admin_ids()
+    if not admins:
+        return False, "no_admins"
+
+    label = FEEDBACK_CATEGORIES.get(category, FEEDBACK_CATEGORIES["other"])
+    who = name or "Невідомий"
+    if username:
+        who += f" (@{username})"
+    if user_id:
+        who += f" · id {user_id}"
+    message = (
+        f"💬 <b>Новий відгук з Mini App</b> [{label}]\n"
+        f"Від: {html_lib.escape(who)}\n\n"
+        f"{html_lib.escape(text)}"
+    )
+    api_url = f"https://api.telegram.org/bot{token}/sendMessage"
+    delivered = False
+    for admin_id in sorted(admins):
+        body = urlencode(
+            {
+                "chat_id": admin_id,
+                "text": message,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": "true",
+            }
+        ).encode("utf-8")
+        request = urllib.request.Request(api_url, data=body, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                if 200 <= response.status < 300:
+                    delivered = True
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+            print(f"[feedback] Не вдалося повідомити {admin_id}: {exc}", flush=True)
+    return (True, "") if delivered else (False, "delivery_failed")
+
 
 def local_ip() -> str:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -78,20 +170,31 @@ def esc(text) -> str:
     )
 
 
-def location_controls(input_id: str, location: dict | None) -> str:
-    """Поля адреси/гео всередині форми пошуку."""
+def location_controls(location: dict | None) -> str:
+    """Кнопка «Шукати біля мене» та приховані координати.
+
+    Поля вводу адреси немає — єдина дія для вибору місця це геолокація.
+    """
     loc = location or {}
+    source = loc.get("source")
+    active = source == "geo"
+    # Координати передаємо далі лише тоді, коли вони справді від користувача.
+    lat_value = loc.get("lat") if source in ("geo", "address") else ""
+    lon_value = loc.get("lon") if source in ("geo", "address") else ""
+    address_value = (loc.get("address") or "") if source == "address" else ""
+    button_class = "near-btn is-active" if active else "near-btn"
+    label = "Шукаємо біля вас" if active else "Шукати біля мене"
+    icon = "🟢" if active else "📍"
     return f"""
-      <div class="location-row">
-        <div class="input-wrap">
-          <span class="ico">📍</span>
-          <input type="text" id="{input_id}" name="address"
-                 value="{esc(loc.get('address') or '')}"
-                 placeholder="Адреса: Київ, вул. Хрещатик або район">
-        </div>
-        <button class="geo geo-btn" type="button">Моє місце</button>
-        <input type="hidden" class="loc-lat" name="lat" value="{esc(loc.get('lat') or '')}">
-        <input type="hidden" class="loc-lon" name="lon" value="{esc(loc.get('lon') or '')}">
+      <div class="near-row">
+        <button class="{button_class}" type="button" id="near-btn">
+          <span class="near-ico">{icon}</span>
+          <span class="near-text">{label}</span>
+          <span class="near-spinner" aria-hidden="true"></span>
+        </button>
+        <input type="hidden" name="address" value="{esc(address_value)}">
+        <input type="hidden" class="loc-lat" name="lat" value="{esc(lat_value)}">
+        <input type="hidden" class="loc-lon" name="lon" value="{esc(lon_value)}">
       </div>
       <div class="location-status" role="status"></div>
     """
@@ -130,13 +233,13 @@ def location_banner(location: dict | None) -> str:
 
     if lines:
         how = {
-            "geo": "за вашим гео",
-            "address": "за введеною адресою",
-            "center": "за центром Києва (адресу не вказано)",
+            "geo": "за вашою геолокацією",
+            "address": "за вказаною адресою",
+            "center": "за центром Києва (геолокацію не вказано)",
         }.get(location.get("source", ""), "")
         text = "📍 Обрано найближчі магазини" + (f" ({how})" if how else "") + ": " + "; ".join(lines) + "."
         if location.get("source") == "center":
-            text += " Вкажіть адресу або гео для точнішого пошуку."
+            text += " Натисніть «Шукати біля мене», щоб уточнити магазини."
     else:
         text = "📍 Не вдалося визначити найближчі магазини — використовуються стандартні каталоги."
     text += (
@@ -250,6 +353,31 @@ def render_card(product: dict) -> str:
     """
 
 
+def custom_select(
+    field: str,
+    title: str,
+    prefix: str,
+    options: list[tuple[str, str]],
+    current: str,
+) -> str:
+    """Красивий селектор у стилі Mini App (відкриває нижню панель)."""
+    if not options:
+        options = [("", "")]
+    labels = dict(options)
+    current_label = labels.get(current, options[0][1])
+    options_json = esc(json.dumps(options, ensure_ascii=False))
+    return f"""
+      <div class="select" data-select data-title="{esc(title)}" data-options="{options_json}">
+        <button class="select-btn" type="button" aria-haspopup="listbox">
+          <span class="select-prefix">{esc(prefix)}</span>
+          <span class="select-value">{esc(current_label)}</span>
+          <span class="select-chevron" aria-hidden="true">▾</span>
+        </button>
+        <input type="hidden" name="{esc(field)}" value="{esc(current)}">
+      </div>
+    """
+
+
 def render_page(
     query: str = "",
     products: list[dict] | None = None,
@@ -274,25 +402,38 @@ def render_page(
         for key, label in STORE_LABELS.items()
     )
 
-    def sel(value: str, current: str) -> str:
-        return "selected" if value == current else ""
-
-    sale_options = "".join(
-        f"<option value='{k}' {sel(k, sale_filter)}>{esc(v)}</option>"
-        for k, v in [("all", "усі"), *SALE_LABELS.items()]
+    sale_select = custom_select(
+        "sale",
+        "Тип продажу",
+        "Тип",
+        [("all", "усі"), *SALE_LABELS.items()],
+        sale_filter,
     )
-    sort_options = "".join(
-        f"<option value='{k}' {sel(k, sort_by)}>{v}</option>"
-        for k, v in [
+    sort_select = custom_select(
+        "sort",
+        "Сортування",
+        "Сортування",
+        [
             ("unit", "ціна за кг/л"),
             ("price", "від найнижчої ціни до найвищої"),
             ("discount", "найбільша знижка"),
             ("name", "назва"),
-        ]
+        ],
+        sort_by,
     )
-    category_options = "".join(
-        f"<option value='{k}' {sel(k, category)}>{esc(label)}</option>"
-        for k, (label, _) in SALE_CATEGORIES.items()
+    category_select = custom_select(
+        "category",
+        "Категорія",
+        "Категорія",
+        [(key, label) for key, (label, _) in SALE_CATEGORIES.items()],
+        category,
+    )
+    feedback_category_select = custom_select(
+        "category",
+        "Тип повідомлення",
+        "Тип",
+        list(FEEDBACK_CATEGORIES.items()),
+        "idea",
     )
 
     shown = [
@@ -364,18 +505,18 @@ def render_page(
     search_form = f"""
     <form class="search" id="search-form" method="get" action="/">
       <input type="hidden" name="tab" value="search">
+      {location_controls(location)}
       <div class="line">
         <div class="input-wrap">
           <span class="ico">🔍</span>
           <input type="text" name="q" value="{esc(query)}"
                  placeholder="Наприклад: молоко, огірок, банани">
         </div>
-        <select name="sale" title="Тип продажу">{sale_options}</select>
-        <select name="sort" title="Сортування">{sort_options}</select>
+        {sale_select}
+        {sort_select}
         <input type="hidden" name="limit" value="{limit}">
         <button class="submit" id="submit-btn" type="submit">Знайти</button>
       </div>
-      {location_controls('address-search', location)}
       <div class="chips">{store_checks}</div>
     </form>
     """
@@ -383,25 +524,21 @@ def render_page(
     sales_form = f"""
     <form class="search" id="sales-form" method="get" action="/">
       <input type="hidden" name="tab" value="sales">
+      {location_controls(location)}
       <div class="line">
-        <select name="category" title="Категорія">{category_options}</select>
-        <select name="sort" title="Сортування">{sort_options}</select>
+        {category_select}
+        {sort_select}
         <input type="hidden" name="limit" value="{limit}">
         <button class="submit" id="sales-btn" type="submit">Показати акції</button>
       </div>
-      {location_controls('address-sales', location)}
       <div class="chips">{store_checks}</div>
     </form>
     """
 
-    feedback_form = """
+    feedback_form = f"""
     <form class="search feedback" id="feedback-form">
       <div class="line">
-        <select id="feedback-category" name="category" title="Тип повідомлення">
-          <option value="idea">💡 Ідея</option>
-          <option value="bug">🐛 Несправність</option>
-          <option value="other">✍️ Інше</option>
-        </select>
+        {feedback_category_select}
         <button class="submit" id="feedback-btn" type="submit">Надіслати</button>
       </div>
       <textarea id="feedback-text" name="text" rows="4" maxlength="2000"
@@ -552,11 +689,17 @@ def render_page(
   }}
   input[type=text]:focus {{ border-color: var(--green); box-shadow: 0 0 0 3px rgba(52,211,153,.16); }}
   input[type=text]::placeholder {{ color: var(--muted); }}
-  select {{
+  .select {{ position: relative; flex: 1 1 170px; }}
+  .select-btn {{
+    width: 100%; display: flex; align-items: center; gap: 8px;
     padding: 13px 14px; border-radius: 13px; border: 1px solid var(--border);
-    background: var(--surface-2); color: var(--text); font-size: 14px;
-    outline: none; cursor: pointer; min-width: 150px;
+    background: var(--surface-2); color: var(--text); font: inherit; font-size: 14px;
+    text-align: left; cursor: pointer; outline: none;
   }}
+  .select-btn:focus-visible {{ border-color: var(--green); box-shadow: 0 0 0 3px rgba(52,211,153,.16); }}
+  .select-prefix {{ color: var(--muted); font-size: 12px; white-space: nowrap; }}
+  .select-value {{ font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+  .select-chevron {{ margin-left: auto; color: var(--muted); font-size: 12px; }}
   .submit {{
     border: 0; border-radius: 13px; padding: 13px 22px; font-weight: 700; font-size: 15px;
     color: #061a14; cursor: pointer; white-space: nowrap;
@@ -581,13 +724,31 @@ def render_page(
     color: var(--muted); font-size: 12.5px;
   }}
   .tip b {{ color: var(--text); }}
-  .location-row {{ display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }}
-  .location-row .input-wrap {{ flex: 1 1 260px; }}
-  .geo {{
-    padding: 13px 16px; border-radius: 13px; border: 1px solid var(--border);
-    background: var(--surface-2); color: var(--text); font-weight: 700;
-    font-size: 14px; cursor: pointer; white-space: nowrap;
+  .near-row {{ margin-bottom: 12px; }}
+  .near-btn {{
+    width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px;
+    padding: 14px 18px; border-radius: 14px; cursor: pointer; font: inherit;
+    font-size: 15px; font-weight: 800; color: var(--text);
+    border: 1px solid rgba(52,211,153,.35);
+    background: linear-gradient(135deg, rgba(52,211,153,.18), rgba(124,92,255,.12));
+    transition: transform .15s, box-shadow .2s, background .2s, color .2s;
   }}
+  .near-btn:hover {{ box-shadow: 0 10px 30px rgba(52,211,153,.18); }}
+  .near-btn:active {{ transform: scale(.99); }}
+  .near-btn.is-active {{
+    color: #04140f; border-color: transparent;
+    background: linear-gradient(135deg, #6ee7b7, #34d399);
+    box-shadow: 0 10px 30px rgba(52,211,153,.3);
+  }}
+  .near-btn.is-busy {{ cursor: progress; opacity: .92; }}
+  .near-ico {{ font-size: 18px; line-height: 1; }}
+  .near-spinner {{
+    display: none; width: 16px; height: 16px; border-radius: 50%;
+    border: 2px solid currentColor; border-top-color: transparent;
+    animation: spin .8s linear infinite;
+  }}
+  .near-btn.is-busy .near-spinner {{ display: inline-block; }}
+  @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
   .location-status {{ min-height: 16px; margin-top: 5px; font-size: 12px; color: var(--muted); }}
   .location-banner {{
     margin: 14px 0; padding: 11px 14px; border-radius: 14px; font-size: 12.5px;
@@ -603,8 +764,42 @@ def render_page(
   }}
   textarea:focus {{ border-color: var(--green); box-shadow: 0 0 0 3px rgba(52,211,153,.16); }}
   textarea::placeholder {{ color: var(--muted); }}
-  .form-status {{ margin-top: 8px; min-height: 18px; font-size: 13px; color: var(--green); }}
+  .form-status {{ margin-top: 8px; min-height: 18px; font-size: 13px; color: var(--muted); }}
+  .form-status.is-ok {{ color: var(--green); font-weight: 700; }}
+  .form-status.is-error {{ color: #fca5a5; font-weight: 600; }}
   .form-note {{ margin: 2px 0 0; color: var(--muted); font-size: 12px; }}
+  .sheet-backdrop {{
+    position: fixed; inset: 0; z-index: 80; display: flex; align-items: flex-end;
+    justify-content: center; background: rgba(3,7,18,.6); backdrop-filter: blur(4px);
+  }}
+  .sheet-backdrop[hidden] {{ display: none; }}
+  .sheet {{
+    width: 100%; max-width: 560px; background: var(--bg);
+    border: 1px solid var(--border); border-bottom: 0;
+    border-radius: 24px 24px 0 0; padding: 6px 8px calc(14px + env(safe-area-inset-bottom));
+    box-shadow: 0 -20px 60px rgba(0,0,0,.5); animation: sheet-up .22s ease;
+  }}
+  @keyframes sheet-up {{
+    from {{ transform: translateY(30px); opacity: .5; }}
+    to {{ transform: translateY(0); opacity: 1; }}
+  }}
+  .sheet-head {{ display: flex; align-items: center; justify-content: space-between; padding: 12px 12px 8px; }}
+  .sheet-title {{ font-weight: 800; font-size: 16px; }}
+  .sheet-close {{
+    width: 36px; height: 36px; border-radius: 12px; border: 1px solid var(--border);
+    background: var(--surface-2); color: var(--text); font-size: 16px; cursor: pointer;
+  }}
+  .sheet-list {{ display: flex; flex-direction: column; gap: 2px; max-height: 60vh; overflow-y: auto; }}
+  .sheet-option {{
+    width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 14px; border: 0; border-radius: 14px; background: transparent;
+    color: var(--text); font: inherit; font-size: 15px; text-align: left; cursor: pointer;
+  }}
+  .sheet-option:hover, .sheet-option:active {{ background: var(--surface-2); }}
+  .sheet-option.is-active {{ background: rgba(52,211,153,.12); font-weight: 700; }}
+  .sheet-tick {{ color: var(--green); font-weight: 800; opacity: 0; }}
+  .sheet-option.is-active .sheet-tick {{ opacity: 1; }}
+  body.sheet-open {{ overflow: hidden; }}
   .summary {{ margin: 4px 2px 12px; color: var(--muted); font-size: 13px; }}
   .summary b {{ color: var(--green); }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }}
@@ -706,7 +901,7 @@ def render_page(
   footer {{ text-align: center; color: var(--muted); font-size: 12px; padding: 24px 16px 20px; }}
   @media (max-width: 640px) {{
     .grid {{ grid-template-columns: 1fr; }}
-    select {{ width: 100%; }}
+    .select {{ flex: 1 1 100%; }}
     .submit {{ width: 100%; padding: 14px; }}
   }}
 </style>
@@ -740,6 +935,16 @@ def render_page(
 <footer>Ціни залежать від міста та магазину · Telegram Mini App</footer>
 {tabs_html}
 
+<div class="sheet-backdrop" id="sheet-backdrop" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <div class="sheet-head">
+      <span class="sheet-title" id="sheet-title">Вибір</span>
+      <button class="sheet-close" id="sheet-close" type="button" aria-label="Закрити">✕</button>
+    </div>
+    <div class="sheet-list" id="sheet-list" role="listbox"></div>
+  </div>
+</div>
+
 <script>
 (function () {{
   var tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
@@ -760,68 +965,153 @@ def render_page(
     btn.textContent = next === 'dark' ? '☀️' : '🌙';
   }});
 
-  var addressInputs = Array.prototype.slice.call(
-    document.querySelectorAll('input[name="address"]')
-  );
-  addressInputs.forEach(function (input) {{
-    input.addEventListener('input', function () {{
-      var value = input.value;
-      addressInputs.forEach(function (other) {{
-        if (other !== input) other.value = value;
+  // --- Красивий вибір сортування / типу / категорії ---
+  var backdrop = document.getElementById('sheet-backdrop');
+  var sheetTitle = document.getElementById('sheet-title');
+  var sheetList = document.getElementById('sheet-list');
+  var sheetClose = document.getElementById('sheet-close');
+
+  function closeSheet() {{
+    if (!backdrop) return;
+    backdrop.hidden = true;
+    document.body.classList.remove('sheet-open');
+  }}
+
+  function openSheet(select) {{
+    if (!backdrop || !sheetTitle || !sheetList) return;
+    var options = [];
+    try {{
+      options = JSON.parse(select.dataset.options || '[]');
+    }} catch (err) {{
+      options = [];
+    }}
+    var input = select.querySelector('input[type=hidden]');
+    var current = input ? input.value : '';
+    sheetTitle.textContent = select.dataset.title || 'Вибір';
+    sheetList.innerHTML = '';
+    options.forEach(function (opt) {{
+      var value = String(opt[0]);
+      var label = String(opt[1]);
+      var item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'sheet-option' + (value === current ? ' is-active' : '');
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', value === current ? 'true' : 'false');
+      var text = document.createElement('span');
+      text.textContent = label;
+      var tick = document.createElement('span');
+      tick.className = 'sheet-tick';
+      tick.textContent = '✓';
+      item.appendChild(text);
+      item.appendChild(tick);
+      item.addEventListener('click', function () {{
+        if (input) input.value = value;
+        var valueEl = select.querySelector('.select-value');
+        if (valueEl) valueEl.textContent = label;
+        closeSheet();
       }});
-      document.querySelectorAll('.loc-lat, .loc-lon').forEach(function (hidden) {{
-        hidden.value = '';
-      }});
+      sheetList.appendChild(item);
     }});
+    backdrop.hidden = false;
+    document.body.classList.add('sheet-open');
+  }}
+
+  document.querySelectorAll('.select').forEach(function (select) {{
+    var trigger = select.querySelector('.select-btn');
+    if (trigger) trigger.addEventListener('click', function () {{ openSheet(select); }});
+  }});
+  if (sheetClose) sheetClose.addEventListener('click', closeSheet);
+  if (backdrop) {{
+    backdrop.addEventListener('click', function (e) {{
+      if (e.target === backdrop) closeSheet();
+    }});
+  }}
+  document.addEventListener('keydown', function (e) {{
+    if (e.key === 'Escape') closeSheet();
   }});
 
-  document.querySelectorAll('.geo-btn').forEach(function (btn) {{
-    btn.addEventListener('click', function () {{
-      var form = btn.closest('form');
-      var status = form ? form.querySelector('.location-status') : null;
-      var say = function (msg) {{ if (status) status.textContent = msg; }};
-      if (!tg || !tg.LocationManager) {{
-        say('Геопозиція доступна тільки в Telegram. Вкажіть адресу текстом.');
+  // --- Геолокація: лише кнопка «Шукати біля мене» ---
+  function getLocation() {{
+    return new Promise(function (resolve) {{
+      var done = false;
+      var timer = setTimeout(function () {{ finish(null); }}, 15000);
+      function finish(loc) {{
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(loc);
+      }}
+      if (tg && tg.LocationManager) {{
+        var lm = tg.LocationManager;
+        try {{
+          if (typeof lm.init === 'function') {{
+            lm.init(function () {{
+              try {{ lm.getLocation(finish); }} catch (err) {{ finish(null); }}
+            }});
+          }} else if (typeof lm.getLocation === 'function') {{
+            lm.getLocation(finish);
+          }} else {{
+            finish(null);
+          }}
+          return;
+        }} catch (err) {{
+          // Telegram не підтримує гео — пробуємо браузерну геолокацію.
+        }}
+      }}
+      if (navigator.geolocation) {{
+        navigator.geolocation.getCurrentPosition(
+          function (pos) {{
+            finish({{ latitude: pos.coords.latitude, longitude: pos.coords.longitude }});
+          }},
+          function () {{ finish(null); }},
+          {{ enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }}
+        );
         return;
       }}
-      var lm = tg.LocationManager;
-      var apply = function (loc) {{
+      finish(null);
+    }});
+  }}
+
+  var nearBtn = document.getElementById('near-btn');
+  if (nearBtn) {{
+    var nearForm = nearBtn.closest('form');
+    var nearStatus = nearForm ? nearForm.querySelector('.location-status') : null;
+    var nearText = nearBtn.querySelector('.near-text');
+    var setNearStatus = function (msg) {{
+      if (nearStatus) nearStatus.textContent = msg;
+    }};
+    var setNearButton = function (text, active, busy) {{
+      if (nearText) nearText.textContent = text;
+      nearBtn.classList.toggle('is-active', !!active);
+      nearBtn.classList.toggle('is-busy', !!busy);
+      nearBtn.disabled = !!busy;
+    }};
+    nearBtn.addEventListener('click', function () {{
+      setNearStatus('Визначаємо вашу геопозицію…');
+      setNearButton('Визначаємо місце…', true, true);
+      getLocation().then(function (loc) {{
         if (!loc || typeof loc.latitude !== 'number' || typeof loc.longitude !== 'number') {{
-          say('Не вдалося отримати гео. Дозвольте доступ або вкажіть адресу.');
+          setNearStatus('Не вдалося отримати геопозицію. Дозвольте доступ у налаштуваннях Telegram.');
+          setNearButton('Шукати біля мене', false, false);
           return;
         }}
-        if (form) {{
-          var lat = form.querySelector('.loc-lat');
-          var lon = form.querySelector('.loc-lon');
-          if (lat) lat.value = loc.latitude;
-          if (lon) lon.value = loc.longitude;
-          var addr = form.querySelector('input[name="address"]');
-          if (addr) {{
-            addr.value = 'Моє місце (' + loc.latitude.toFixed(5) + ', ' + loc.longitude.toFixed(5) + ')';
-            addressInputs.forEach(function (other) {{
-              if (other !== addr) other.value = addr.value;
-            }});
-          }}
-          say('Геопозицію отримано — шукаємо найближче відділення…');
-          if (typeof form.requestSubmit === 'function') form.requestSubmit();
-          else form.submit();
-        }}
-      }};
-      try {{
-        if (typeof lm.init === 'function') {{
-          say('Запитуємо геопозицію…');
-          lm.init(function () {{ lm.getLocation(apply); }});
-        }} else if (typeof lm.getLocation === 'function') {{
-          say('Запитуємо геопозицію…');
-          lm.getLocation(apply);
+        if (!nearForm) return;
+        var lat = nearForm.querySelector('.loc-lat');
+        var lon = nearForm.querySelector('.loc-lon');
+        if (lat) lat.value = loc.latitude;
+        if (lon) lon.value = loc.longitude;
+        var addr = nearForm.querySelector('input[name="address"]');
+        if (addr) addr.value = '';
+        setNearStatus('Геопозицію отримано. Шукаємо найближчі магазини…');
+        setNearButton('Шукаємо біля вас…', true, true);
+        if (typeof nearForm.requestSubmit === 'function') {{
+          nearForm.requestSubmit();
         }} else {{
-          say('Ваш Telegram не підтримує гео в Mini App. Вкажіть адресу.');
+          nearForm.submit();
         }}
-      }} catch (err) {{
-        say('Не вдалося отримати гео. Вкажіть адресу текстом.');
-      }}
+      }});
     }});
-  }});
+  }}
 
   document.querySelectorAll('a[data-ext-url]').forEach(function (a) {{
     a.addEventListener('click', function (e) {{
@@ -843,33 +1133,69 @@ def render_page(
     }});
   }});
 
+  // --- Відгук: надсилаємо через HTTP, без sendData ---
   var feedbackForm = document.getElementById('feedback-form');
   if (feedbackForm) {{
     feedbackForm.addEventListener('submit', function (e) {{
       e.preventDefault();
-      var text = document.getElementById('feedback-text').value.trim();
-      var category = document.getElementById('feedback-category').value;
+      var textEl = document.getElementById('feedback-text');
+      var categoryEl = feedbackForm.querySelector('input[name="category"]');
       var status = document.getElementById('feedback-status');
-      var btn = document.getElementById('feedback-btn');
+      var sendBtn = document.getElementById('feedback-btn');
+      var text = textEl ? textEl.value.trim() : '';
+      var category = categoryEl ? categoryEl.value : 'other';
+      if (!status) return;
+      status.className = 'form-status';
       if (text.length < 3) {{
         status.textContent = 'Напишіть хоча б кілька символів.';
+        status.classList.add('is-error');
         return;
       }}
-      if (!tg || typeof tg.sendData !== 'function') {{
-        status.textContent = 'Відкрийте Mini App через бота, щоб надіслати відгук.';
-        return;
+      var user = tg && tg.initDataUnsafe && tg.initDataUnsafe.user ? tg.initDataUnsafe.user : null;
+      var payload = {{
+        type: 'feedback',
+        category: category,
+        text: text.slice(0, 2000),
+        name: user ? [user.first_name, user.last_name].filter(Boolean).join(' ') : '',
+        username: user && user.username ? user.username : '',
+        user_id: user && user.id ? String(user.id) : ''
+      }};
+      status.textContent = 'Надсилаємо…';
+      if (sendBtn) {{
+        sendBtn.disabled = true;
+        sendBtn.textContent = 'Надсилаємо…';
       }}
-      try {{
-        tg.sendData(JSON.stringify({{
-          type: 'feedback',
-          category: category,
-          text: text.slice(0, 2000)
-        }}));
-        status.textContent = 'Надсилаємо...';
-        if (btn) btn.disabled = true;
-      }} catch (err) {{
-        status.textContent = 'Не вдалося надіслати. Спробуйте кнопку «Відгук» у боті.';
-      }}
+      fetch('/api/feedback', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify(payload)
+      }})
+        .then(function (res) {{
+          return res.json().then(function (data) {{
+            return {{ ok: res.ok, data: data }};
+          }}).catch(function () {{
+            return {{ ok: res.ok, data: {{}} }};
+          }});
+        }})
+        .then(function (out) {{
+          if (out.ok && out.data && out.data.ok) {{
+            status.className = 'form-status is-ok';
+            status.textContent = 'Дякуємо! Відгук надіслано адміністратору 🙌';
+            if (textEl) textEl.value = '';
+            return;
+          }}
+          throw new Error((out.data && out.data.error) || 'failed');
+        }})
+        .catch(function () {{
+          status.className = 'form-status is-error';
+          status.textContent = 'Не вдалося надіслати. Спробуйте ще раз або скористайтеся кнопкою «Відгук» у боті.';
+        }})
+        .finally(function () {{
+          if (sendBtn) {{
+            sendBtn.disabled = false;
+            sendBtn.textContent = 'Надіслати';
+          }}
+        }});
     }});
   }}
 
@@ -907,8 +1233,68 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(204)
-        self.send_header("Allow", "GET, HEAD, OPTIONS")
+        self.send_header("Allow", "GET, HEAD, POST, OPTIONS")
         self.end_headers()
+
+    def _client_ip(self) -> str:
+        """Реальна адреса клієнта за проксі Render (X-Forwarded-For)."""
+        forwarded = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+        return self.client_address[0] if self.client_address else "unknown"
+
+    def _send_json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/feedback":
+            self._send_json(404, {"ok": False, "error": "not_found"})
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            length = 0
+        if length <= 0 or length > 20000:
+            self._send_json(413, {"ok": False, "error": "bad_length"})
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error": "bad_json"})
+            return
+        if not isinstance(payload, dict):
+            self._send_json(400, {"ok": False, "error": "bad_json"})
+            return
+
+        text = str(payload.get("text") or "").strip()[:2000]
+        if len(text) < 3:
+            self._send_json(400, {"ok": False, "error": "too_short"})
+            return
+
+        if not feedback_allowed(self._client_ip()):
+            self._send_json(429, {"ok": False, "error": "too_many"})
+            return
+
+        category = str(payload.get("category") or "other")
+        if category not in FEEDBACK_CATEGORIES:
+            category = "other"
+        name = str(payload.get("name") or "").strip()[:120]
+        username = str(payload.get("username") or "").strip()[:120]
+        user_id = str(payload.get("user_id") or "").strip()[:40]
+
+        delivered, error = notify_admins(category, text, name, username, user_id)
+        if delivered:
+            self._send_json(200, {"ok": True})
+        else:
+            self._send_json(503, {"ok": False, "error": error})
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)

@@ -1,3 +1,15 @@
+envVarGroups:
+  # Спільні секрети для веб-сервісу та worker'а бота.
+  # Значення вводяться один раз під час створення/оновлення Blueprint.
+  - name: gde-deeshevle-secrets
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      # ID адміністраторів для /stats, /feedbacks і повідомлень про відгуки.
+      # 1591310608 уже доданий у stats_store.py — можна лишити порожнім.
+      - key: ADMIN_IDS
+        sync: false
+
 services:
   # Mini App + API (веб-сервер)
   - type: web
@@ -10,6 +22,8 @@ services:
     envVars:
       - key: PYTHONUNBUFFERED
         value: "1"
+      # BOT_TOKEN потрібен веб-сервісу, щоб пересилати відгуки з Mini App.
+      - fromGroup: gde-deeshevle-secrets
 
   # Telegram-бот (фоновий worker)
   - type: worker
@@ -22,12 +36,7 @@ services:
     envVars:
       - key: PYTHONUNBUFFERED
         value: "1"
-      - key: BOT_TOKEN
-        sync: false
-      # ID адміністраторів для /stats, /feedbacks і повідомлень про відгуки.
-      # 1591310608 уже доданий у stats_store.py — можна лишити порожнім.
-      - key: ADMIN_IDS
-        sync: false
+      - fromGroup: gde-deeshevle-secrets
       # Посилання на веб-сервіс підставляється автоматично
       - key: WEBAPP_URL
         fromService:
