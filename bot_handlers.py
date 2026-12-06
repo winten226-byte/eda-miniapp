@@ -29,6 +29,7 @@ from aiogram.types import (
 
 from price_finder import resolve_location
 from price_history import PriceHistory
+from favorites import ALERT_LABELS, FavoriteStore
 from stats_store import StatsStore
 
 HERE = Path(__file__).resolve().parent
@@ -56,10 +57,12 @@ INFO_TEXT = (
     "Натисніть «📍 Шукати біля мене» у Mini App — "
     "тоді для Сільпо візьмемо асортимент трьох найближчих відділень, "
     "а для АТБ, Варуса й Новуса — ціни й наявність у найближчому магазині.\n\n"
-    "У Mini App три вкладки знизу:\n"
+    "У Mini App чотири вкладки знизу:\n"
     "🔍 Пошук — пошук товару за назвою;\n"
     "🏷️ Акції — товари зі знижкою, з вибором категорії "
     "і магазинів;\n"
+    "⭐ Обране — товари, за якими стежить бот; натисніть ♡ на картці, "
+    "щоб додати товар і налаштувати сповіщення про зниження ціни;\n"
     "💬 Відгук — надішліть ідею або повідомте про несправність.\n\n"
     "Є сортування за ціною, ціною за кг/л та розміром знижки.\n"
     "Бейдж «знижка онлайн» означає ціну з каталогу: офлайн-акції "
@@ -197,6 +200,39 @@ def format_history(overview: dict) -> str:
     )
 
 
+def format_alerts(items: list[dict], enabled: bool = True) -> str:
+    """Список обраного для користувацької команди /alerts."""
+    lines = [
+        "⭐ <b>Обране та сповіщення</b>",
+        "",
+        f"Сповіщення: <b>{'увімкнено' if enabled else 'вимкнено'}</b>",
+        f"Товарів: <b>{len(items)}</b>",
+        "",
+    ]
+    for item in items[:20]:
+        name = html.escape(str(item.get("name") or "Товар"))
+        store = html.escape(str(item.get("store") or ""))
+        price = float(item.get("price") or 0)
+        mode_key = str(item.get("alert_mode") or "any")
+        mode = ALERT_LABELS.get(mode_key, "будь-яке зниження")
+        detail = ""
+        if mode_key == "target" and item.get("target_price"):
+            detail = f", ціль {float(item['target_price']):.2f} грн"
+        elif mode_key == "percent" and item.get("alert_percent"):
+            detail = f", від {float(item['alert_percent']):.0f}%"
+        lines.append(f"• <b>{name}</b> — {store or 'магазин'}")
+        lines.append(f"  {price:.2f} грн · {mode}{detail}")
+    if len(items) > 20:
+        lines.append(f"… і ще {len(items) - 20}")
+    lines += [
+        "",
+        "Керування: <code>/alerts on</code>, <code>/alerts off</code>, "
+        "<code>/alerts clear</code>.",
+        "Додавайте товари сердечком у вкладці «Обране» Mini App.",
+    ]
+    return "\n".join(lines)
+
+
 def register_handlers(
     dp: Dispatcher,
     *,
@@ -205,6 +241,7 @@ def register_handlers(
     reset_url: Callable[[], None],
     stats: StatsStore,
     history: PriceHistory,
+    favorites: FavoriteStore,
     bot: Bot,
 ) -> None:
     """Реєструє всі обробники. Викликається з ``bot.py``."""
@@ -397,6 +434,54 @@ def register_handlers(
             return
         await message.answer(
             format_history(overview),
+            parse_mode="HTML",
+            reply_markup=build_reply_kb(get_url()),
+        )
+
+    @dp.message(Command("alerts"))
+    async def cmd_alerts(message: Message) -> None:
+        user_id = str(message.from_user.id)
+        parts = (message.text or "").split(maxsplit=1)
+        sub = parts[1].strip().lower() if len(parts) > 1 else ""
+        if sub in ("on", "off"):
+            saved = favorites.set_enabled(user_id, sub == "on")
+            if not saved:
+                await message.answer(
+                    "Не вдалося зберегти налаштування. Спробуйте пізніше.",
+                    reply_markup=build_reply_kb(get_url()),
+                )
+                return
+            await message.answer(
+                "🔔 Сповіщення про зниження ціни увімкнено."
+                if sub == "on"
+                else "🔕 Сповіщення про зниження ціни вимкнено.",
+                reply_markup=build_reply_kb(get_url()),
+            )
+            return
+        if sub in ("clear", "reset"):
+            removed = favorites.clear(user_id)
+            await message.answer(
+                f"Прибрано з обраного: <b>{removed}</b>.",
+                parse_mode="HTML",
+                reply_markup=build_reply_kb(get_url()),
+            )
+            return
+        items = favorites.list(user_id)
+        if not items:
+            await message.answer(
+                "⭐ У вас ще немає обраного.\n\n"
+                "Відкрийте Mini App, знайдіть товар і натисніть ♡ на картці — "
+                "тоді бот повідомить, коли ціна знизиться.\n\n"
+                "Команди: <code>/alerts on</code>, <code>/alerts off</code>, "
+                "<code>/alerts clear</code>.",
+                parse_mode="HTML",
+                reply_markup=build_inline_kb(get_url())
+                if get_url()
+                else build_reply_kb(),
+            )
+            return
+        await message.answer(
+            format_alerts(items, favorites.enabled(user_id)),
             parse_mode="HTML",
             reply_markup=build_reply_kb(get_url()),
         )

@@ -31,6 +31,7 @@ from price_finder import (
     search_sales,
 )
 from price_history import PriceHistory, build_insight, product_key
+from favorites import ALERT_MODES, FAVORITE_LIMIT, FavoriteStore
 from stats_store import StatsStore, parse_admin_ids
 from telegram_auth import validate_init_data
 
@@ -79,6 +80,9 @@ STORE = StatsStore(admin_ids=parse_admin_ids())
 
 # Історія цін: підключення так само ліниве, щоб пошук не залежав від БД.
 HISTORY = PriceHistory()
+
+# Обране та сповіщення про зниження ціни.
+FAVORITES = FavoriteStore()
 
 
 def feedback_allowed(address: str) -> bool:
@@ -379,6 +383,107 @@ def attach_insights(products: list[dict]) -> list[dict]:
     return products
 
 
+def favorite_payload(product: dict) -> dict:
+    """Дані товару, які Mini App надсилає в обране."""
+    return {
+        "store": product.get("store") or "",
+        "name": product.get("name") or "",
+        "url": product.get("url") or "",
+        "price": product.get("price") or 0,
+        "old_price": product.get("old_price"),
+        "unit_price": product.get("unit_price"),
+        "unit_label": product.get("unit_label") or "",
+        "price_unit": product.get("price_unit") or "шт",
+        "image": product.get("image") or "",
+        "weight": product.get("weight") or "",
+        "sale_type": product.get("sale_type") or "packed",
+        "form": product.get("form") or "свіжий",
+        "on_sale": bool(product.get("on_sale")),
+        "discount_percent": product.get("discount_percent") or 0,
+    }
+
+
+def favorite_key(product: dict) -> str:
+    key = str(product.get("history_key") or product.get("product_key") or "")
+    if key:
+        return key
+    return product_key(
+        product.get("store"),
+        product.get("url"),
+        product.get("name"),
+    )
+
+
+def favorite_products(user_id: str, limit: int = FAVORITE_LIMIT) -> list[dict]:
+    """Товари з обраного, готові до рендеру карток."""
+    if not user_id:
+        return []
+    items = FAVORITES.list(user_id, limit)
+    attach_insights(items)
+    return items
+
+
+def mark_favorite_products(products: list[dict], user_id: str) -> None:
+    """Позначити товари з пошуку/акцій, які вже є в обраному."""
+    if not products or not user_id:
+        return
+    meta = {
+        str(item.get("product_key") or ""): item
+        for item in FAVORITES.list(user_id, FAVORITE_LIMIT)
+    }
+    if not meta:
+        return
+    for product in products:
+        item = meta.get(favorite_key(product))
+        if not item:
+            continue
+        product["is_favorite"] = True
+        product["alert_mode"] = item.get("alert_mode") or "any"
+        product["target_price"] = item.get("target_price")
+        product["alert_percent"] = item.get("alert_percent") or 0
+
+
+def render_favorite_button(product: dict) -> str:
+    """Сердечко «додати / прибрати з обраного»."""
+    key = favorite_key(product)
+    if not key:
+        return ""
+    active = bool(product.get("is_favorite"))
+    payload = favorite_payload(product)
+    label = "Прибрати з обраного" if active else "Додати в обране"
+    pressed = "true" if active else "false"
+    return (
+        f"<button class='fav-btn{' is-active' if active else ''}' type='button' "
+        f"data-fav-key='{esc(key)}' "
+        f"data-fav='{esc(json.dumps(payload, ensure_ascii=False))}' "
+        f"aria-pressed='{pressed}' aria-label='{label}' title='{label}'>"
+        f"{'♥' if active else '♡'}</button>"
+    )
+
+
+def render_alert_button(product: dict) -> str:
+    """Кнопка налаштування сповіщення для товару в обраному."""
+    if not product.get("is_favorite"):
+        return ""
+    key = favorite_key(product)
+    if not key:
+        return ""
+    settings = {
+        "mode": product.get("alert_mode") or "any",
+        "target": product.get("target_price"),
+        "percent": product.get("alert_percent") or 0,
+        "name": product.get("name") or "",
+        "price": product.get("price") or 0,
+    }
+    return (
+        f"<button class='alert-btn' type='button' "
+        f"data-alert-key='{esc(key)}' "
+        f"data-alert='{esc(json.dumps(settings, ensure_ascii=False))}' "
+        "title='Налаштувати сповіщення' "
+        "aria-label='Налаштувати сповіщення'>🔔</button>"
+    )
+
+
 def render_card(product: dict) -> str:
     unit_price = product.get("unit_price")
     if unit_price is not None:
@@ -435,6 +540,9 @@ def render_card(product: dict) -> str:
     else:
         link = "<span class='go go-muted' title='Посилання немає'>↗</span>"
 
+    fav_button = render_favorite_button(product)
+    alert_button = render_alert_button(product)
+
     return f"""
     <article class="card">
       <div class="thumb">{img_html}</div>
@@ -451,7 +559,11 @@ def render_card(product: dict) -> str:
         {insight_html}
         <div class="bottom">
           <div class="prices">{price_text(product)}{old_html}{discount_html}</div>
-          {link}
+          <div class="actions">
+            {alert_button}
+            {fav_button}
+            {link}
+          </div>
         </div>
       </div>
     </article>
@@ -657,6 +769,8 @@ def render_page(
         active_form = feedback_form
     elif active_tab == "sales":
         active_form = sales_form
+    elif active_tab == "favorites":
+        active_form = ""
     else:
         active_form = search_form
 
@@ -671,6 +785,12 @@ def render_page(
             "Бейдж «знижка онлайн» означає ціну з онлайн-каталогу — "
             "офлайн-акція в самому магазині може бути іншою."
         )
+    elif active_tab == "favorites":
+        tip_text = (
+            "<b>Обране:</b> натисніть ♡ на картці товару, щоб стежити за ціною. "
+            "Бот повідомить, коли ціна знизиться. 🔔 на картці в обраному "
+            "змінює умову сповіщення."
+        )
     else:
         tip_text = (
             "<b>Як читати:</b> «на вагу» — ціна за 1 кг, «упаковка» — фасований товар. "
@@ -679,8 +799,8 @@ def render_page(
         )
 
     def tab_url(tab: str) -> str:
-        if tab == "feedback":
-            return "/?tab=feedback"
+        if tab in ("feedback", "favorites"):
+            return f"/?tab={tab}"
         params: dict[str, object] = {
             "tab": tab,
             "sort": sort_by,
@@ -701,8 +821,19 @@ def render_page(
         return "/?" + urlencode(params, doseq=True)
 
     location_banner_html = (
-        "" if active_tab == "feedback" else location_banner(location)
+        "" if active_tab in ("feedback", "favorites") else location_banner(location)
     )
+
+    favorites_panel = f"""
+    <section class="favorites-panel" id="favorites-panel">
+      <div class="form-status" id="favorites-status" role="status">Завантажуємо обране…</div>
+      <div class="grid" id="favorites-grid"></div>
+    </section>
+    """
+    if active_tab == "favorites":
+        main_content = favorites_panel
+    else:
+        main_content = f'<div class="grid" id="grid">{cards}</div>\n{more_button}'
 
     tabs_html = f"""
     <nav class="tabs" aria-label="Розділи">
@@ -711,6 +842,9 @@ def render_page(
       </a>
       <a class="tab {'active' if active_tab == 'sales' else ''}" href="{esc(tab_url('sales'))}">
         <span class="tab-ico">🏷️</span><span>Акції</span>
+      </a>
+      <a class="tab {'active' if active_tab == 'favorites' else ''}" href="{esc(tab_url('favorites'))}">
+        <span class="tab-ico">⭐</span><span>Обране</span>
       </a>
       <a class="tab {'active' if active_tab == 'feedback' else ''}" href="{esc(tab_url('feedback'))}">
         <span class="tab-ico">💬</span><span>Відгук</span>
@@ -1010,6 +1144,62 @@ def render_page(
     background: rgba(52,211,153,.14); color: var(--green); font-size: 17px; font-weight: 700;
   }}
   .go-muted {{ opacity: .4; }}
+  .actions {{ display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }}
+  .fav-btn, .alert-btn {{
+    width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--muted); font-size: 18px; line-height: 1;
+    display: grid; place-items: center; cursor: pointer; padding: 0;
+    transition: transform .12s ease, background .12s ease, color .12s ease;
+  }}
+  .fav-btn:hover, .alert-btn:hover {{ background: var(--surface-2); }}
+  .fav-btn:active, .alert-btn:active {{ transform: scale(.94); }}
+  .fav-btn.is-active {{
+    color: #fb7185; border-color: rgba(251,113,133,.4);
+    background: rgba(251,113,133,.14);
+  }}
+  .alert-btn {{ font-size: 15px; }}
+  body[data-theme="light"] .fav-btn.is-active {{
+    color: #e11d48; background: rgba(225,29,72,.10);
+  }}
+  .favorites-panel {{ margin-top: 6px; }}
+  .favorites-panel .grid {{ margin-top: 14px; }}
+  .alert-sheet {{ max-height: 88vh; overflow-y: auto; }}
+  .alert-body {{ display: flex; flex-direction: column; gap: 14px; padding: 4px 2px 8px; }}
+  .alert-product {{ font-size: 14px; font-weight: 700; color: var(--text); }}
+  .alert-label {{
+    font-size: 12px; color: var(--muted);
+    text-transform: uppercase; letter-spacing: .04em;
+  }}
+  .alert-modes {{ display: flex; flex-direction: column; gap: 8px; }}
+  .alert-mode {{
+    text-align: left; padding: 12px 14px; border-radius: 12px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    font-size: 14px; font-weight: 600;
+  }}
+  .alert-mode.is-active {{
+    border-color: rgba(52,211,153,.5);
+    background: rgba(52,211,153,.12); color: var(--green);
+  }}
+  .alert-field {{
+    display: flex; flex-direction: column; gap: 6px;
+    font-size: 12px; color: var(--muted);
+  }}
+  .alert-field input {{
+    padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border);
+    background: var(--surface); color: var(--text); font-size: 16px;
+  }}
+  .alert-save {{ width: 100%; }}
+  .toast {{
+    position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom));
+    transform: translate(-50%, 14px); z-index: 40; max-width: calc(100% - 40px);
+    padding: 11px 18px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    background: rgba(24,32,54,.96); color: var(--text);
+    border: 1px solid var(--border); box-shadow: var(--shadow);
+    opacity: 0; pointer-events: none;
+    transition: opacity .18s ease, transform .18s ease;
+  }}
+  .toast.is-visible {{ opacity: 1; transform: translate(-50%, 0); }}
+  body[data-theme="light"] .toast {{ background: rgba(255,255,255,.98); }}
   .more {{
     display: block; margin: 20px auto 0; padding: 12px 28px; border-radius: 999px;
     border: 1px solid var(--border); background: var(--surface);
@@ -1074,8 +1264,7 @@ def render_page(
   {location_banner_html}
   {summary}
   {errors_html}
-  <div class="grid" id="grid">{cards}</div>
-  {more_button}
+  {main_content}
 </div>
 
 <footer>Ціни залежать від міста та магазину · Telegram Mini App</footer>
@@ -1091,12 +1280,60 @@ def render_page(
   </div>
 </div>
 
+<div class="sheet-backdrop" id="alert-backdrop" hidden>
+  <div class="sheet alert-sheet" role="dialog" aria-modal="true" aria-labelledby="alert-title">
+    <div class="sheet-head">
+      <span class="sheet-title" id="alert-title">Сповіщення про ціну</span>
+      <button class="sheet-close" id="alert-close" type="button" aria-label="Закрити">✕</button>
+    </div>
+    <div class="alert-body">
+      <div class="alert-product" id="alert-product"></div>
+      <div class="alert-label">Коли повідомляти</div>
+      <div class="alert-modes" id="alert-modes" role="radiogroup" aria-label="Умова сповіщення">
+        <button class="alert-mode is-active" type="button" data-mode="any" role="radio" aria-checked="true">Будь-яке зниження</button>
+        <button class="alert-mode" type="button" data-mode="target" role="radio" aria-checked="false">Цільова ціна</button>
+        <button class="alert-mode" type="button" data-mode="percent" role="radio" aria-checked="false">Мінімальна знижка</button>
+      </div>
+      <label class="alert-field" id="alert-target-wrap" hidden>
+        <span>Цільова ціна, грн</span>
+        <input type="number" id="alert-target" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00">
+      </label>
+      <label class="alert-field" id="alert-percent-wrap" hidden>
+        <span>Знижка від попередньої ціни, %</span>
+        <input type="number" id="alert-percent" min="1" max="90" step="1" inputmode="numeric" value="10">
+      </label>
+      <button class="submit alert-save" id="alert-save" type="button">Зберегти</button>
+      <div class="form-status" id="alert-status" role="status"></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
 <script>
 (function () {{
   var tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
   if (tg) {{
     tg.ready();
     tg.expand();
+  }}
+
+  function initData() {{
+    return tg && tg.initData ? tg.initData : '';
+  }}
+
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+  function toast(message) {{
+    if (!toastEl) return;
+    toastEl.textContent = message;
+    toastEl.hidden = false;
+    toastEl.classList.add('is-visible');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {{
+      toastEl.classList.remove('is-visible');
+      setTimeout(function () {{ toastEl.hidden = true; }}, 220);
+    }}, 2600);
   }}
 
   // --- Облік відкриття Mini App (лише з підписом Telegram) ---
@@ -1366,6 +1603,269 @@ def render_page(
     }});
   }}
 
+  // --- Обране та сповіщення про зниження ціни ---
+  var favoriteKeys = {{}};
+
+  function setFavoriteButton(btn, active) {{
+    if (!btn) return;
+    btn.classList.toggle('is-active', !!active);
+    btn.textContent = active ? '♥' : '♡';
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    var label = active ? 'Прибрати з обраного' : 'Додати в обране';
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+  }}
+
+  function applyFavoriteKeys(keys) {{
+    favoriteKeys = {{}};
+    (keys || []).forEach(function (key) {{ favoriteKeys[String(key)] = true; }});
+    document.querySelectorAll('.fav-btn[data-fav-key]').forEach(function (btn) {{
+      setFavoriteButton(btn, !!favoriteKeys[btn.getAttribute('data-fav-key')]);
+    }});
+  }}
+
+  function favoriteRequest(payload) {{
+    var init = initData();
+    if (!init) return Promise.reject(new Error('no-init'));
+    return fetch('/api/favorites', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json', 'X-Telegram-Init-Data': init }},
+      body: JSON.stringify(payload)
+    }}).then(function (res) {{
+      return res.json().then(function (data) {{
+        return {{ ok: res.ok, data: data }};
+      }});
+    }});
+  }}
+
+  function loadFavoriteKeys() {{
+    var init = initData();
+    if (!init) return Promise.resolve();
+    return fetch('/api/favorites?keys=1', {{
+      headers: {{ 'X-Telegram-Init-Data': init }}
+    }})
+      .then(function (res) {{ return res.json(); }})
+      .then(function (data) {{
+        if (data && data.ok) applyFavoriteKeys(data.keys || []);
+      }})
+      .catch(function () {{}});
+  }}
+
+  var alertBackdrop = document.getElementById('alert-backdrop');
+  var alertProductEl = document.getElementById('alert-product');
+  var alertModesEl = document.getElementById('alert-modes');
+  var alertTargetWrap = document.getElementById('alert-target-wrap');
+  var alertPercentWrap = document.getElementById('alert-percent-wrap');
+  var alertTargetInput = document.getElementById('alert-target');
+  var alertPercentInput = document.getElementById('alert-percent');
+  var alertSaveBtn = document.getElementById('alert-save');
+  var alertStatus = document.getElementById('alert-status');
+  var alertCloseBtn = document.getElementById('alert-close');
+  var alertMode = 'any';
+  var alertKey = '';
+
+  function closeAlertSheet() {{
+    if (!alertBackdrop) return;
+    alertBackdrop.hidden = true;
+    document.body.classList.remove('sheet-open');
+  }}
+
+  function setAlertMode(mode) {{
+    alertMode = ['any', 'target', 'percent'].indexOf(mode) >= 0 ? mode : 'any';
+    if (alertModesEl) {{
+      alertModesEl.querySelectorAll('.alert-mode').forEach(function (btn) {{
+        var on = btn.getAttribute('data-mode') === alertMode;
+        btn.classList.toggle('is-active', on);
+        btn.setAttribute('aria-checked', on ? 'true' : 'false');
+      }});
+    }}
+    if (alertTargetWrap) alertTargetWrap.hidden = alertMode !== 'target';
+    if (alertPercentWrap) alertPercentWrap.hidden = alertMode !== 'percent';
+  }}
+
+  function openAlertSheet(product, key, settings) {{
+    if (!alertBackdrop) return;
+    settings = settings || {{}};
+    alertKey = key || '';
+    if (alertProductEl) {{
+      var name = settings.name || (product && product.name) || 'Товар';
+      var price = settings.price != null ? settings.price : (product && product.price);
+      alertProductEl.textContent = price != null
+        ? name + ' · ' + Number(price).toFixed(2) + ' грн'
+        : name;
+    }}
+    setAlertMode(settings.mode || 'any');
+    if (alertTargetInput) {{
+      alertTargetInput.value = settings.target != null ? String(settings.target) : '';
+    }}
+    if (alertPercentInput) {{
+      alertPercentInput.value = settings.percent ? String(settings.percent) : '10';
+    }}
+    if (alertStatus) {{
+      alertStatus.textContent = '';
+      alertStatus.className = 'form-status';
+    }}
+    alertBackdrop.hidden = false;
+    document.body.classList.add('sheet-open');
+  }}
+
+  if (alertModesEl) {{
+    alertModesEl.addEventListener('click', function (e) {{
+      var btn = e.target.closest('.alert-mode');
+      if (btn) setAlertMode(btn.getAttribute('data-mode'));
+    }});
+  }}
+  if (alertCloseBtn) alertCloseBtn.addEventListener('click', closeAlertSheet);
+  if (alertBackdrop) {{
+    alertBackdrop.addEventListener('click', function (e) {{
+      if (e.target === alertBackdrop) closeAlertSheet();
+    }});
+  }}
+
+  if (alertSaveBtn) {{
+    alertSaveBtn.addEventListener('click', function () {{
+      if (!alertKey) return;
+      var payload = {{ action: 'alert', key: alertKey, mode: 'any' }};
+      if (alertMode === 'target') {{
+        var target = alertTargetInput ? parseFloat(alertTargetInput.value) : NaN;
+        if (!isFinite(target) || target <= 0) {{
+          if (alertStatus) {{
+            alertStatus.className = 'form-status is-error';
+            alertStatus.textContent = 'Вкажіть цільову ціну більше нуля.';
+          }}
+          return;
+        }}
+        payload.mode = 'target';
+        payload.target_price = target;
+      }} else if (alertMode === 'percent') {{
+        var percent = alertPercentInput ? parseFloat(alertPercentInput.value) : NaN;
+        if (!isFinite(percent) || percent < 1 || percent > 90) {{
+          if (alertStatus) {{
+            alertStatus.className = 'form-status is-error';
+            alertStatus.textContent = 'Вкажіть знижку від 1 до 90%.';
+          }}
+          return;
+        }}
+        payload.mode = 'percent';
+        payload.alert_percent = percent;
+      }}
+      alertSaveBtn.disabled = true;
+      if (alertStatus) {{
+        alertStatus.className = 'form-status';
+        alertStatus.textContent = 'Зберігаємо…';
+      }}
+      favoriteRequest(payload).then(function (out) {{
+        if (!out.ok || !out.data || !out.data.ok) throw new Error('failed');
+        toast('Сповіщення збережено 🔔');
+        closeAlertSheet();
+        if (document.getElementById('favorites-grid')) loadFavorites();
+      }}).catch(function () {{
+        if (alertStatus) {{
+          alertStatus.className = 'form-status is-error';
+          alertStatus.textContent = 'Не вдалося зберегти. Спробуйте ще раз.';
+        }}
+      }}).finally(function () {{ alertSaveBtn.disabled = false; }});
+    }});
+  }}
+
+  document.addEventListener('click', function (e) {{
+    if (!e.target || typeof e.target.closest !== 'function') return;
+    var bell = e.target.closest('.alert-btn[data-alert-key]');
+    if (bell) {{
+      var settings = {{}};
+      try {{
+        settings = JSON.parse(bell.getAttribute('data-alert') || '{{}}');
+      }} catch (err) {{
+        settings = {{}};
+      }}
+      openAlertSheet(null, bell.getAttribute('data-alert-key') || '', settings);
+      return;
+    }}
+    var btn = e.target.closest('.fav-btn[data-fav-key]');
+    if (!btn) return;
+    var key = btn.getAttribute('data-fav-key') || '';
+    var active = btn.classList.contains('is-active');
+    var product = {{}};
+    try {{
+      product = JSON.parse(btn.getAttribute('data-fav') || '{{}}');
+    }} catch (err) {{
+      product = {{}};
+    }}
+    btn.disabled = true;
+    favoriteRequest({{ action: active ? 'remove' : 'add', key: key, product: product }})
+      .then(function (out) {{
+        if (!out.ok || !out.data || !out.data.ok) {{
+          throw new Error((out.data && out.data.error) || 'failed');
+        }}
+        setFavoriteButton(btn, !active);
+        if (out.data.keys) applyFavoriteKeys(out.data.keys);
+        if (!active) {{
+          toast('Додано в обране ⭐');
+          openAlertSheet(product, key, {{
+            mode: 'any',
+            name: product.name,
+            price: product.price
+          }});
+        }} else {{
+          toast('Прибрано з обраного');
+          var card = btn.closest('.card');
+          if (card && card.parentElement && card.parentElement.id === 'favorites-grid') {{
+            card.remove();
+          }}
+        }}
+      }})
+      .catch(function (err) {{
+        var message = err && err.message ? err.message : '';
+        if (message === 'no-init' || message === 'unauthorized') {{
+          toast('Відкрийте Mini App через Telegram');
+        }} else if (message === 'limit') {{
+          toast('Ліміт 100 товарів в обраному');
+        }} else {{
+          toast('Не вдалося. Спробуйте ще раз');
+        }}
+      }})
+      .finally(function () {{ btn.disabled = false; }});
+  }});
+
+  var favoritesGrid = document.getElementById('favorites-grid');
+  var favoritesStatus = document.getElementById('favorites-status');
+
+  function loadFavorites() {{
+    if (!favoritesGrid) return;
+    var init = initData();
+    if (!init) {{
+      if (favoritesStatus) {{
+        favoritesStatus.textContent =
+          'Відкрийте Mini App через Telegram, щоб бачити обране.';
+      }}
+      return;
+    }}
+    if (favoritesStatus) favoritesStatus.textContent = 'Завантажуємо обране…';
+    fetch('/api/favorites?format=html', {{
+      headers: {{ 'X-Telegram-Init-Data': init }}
+    }})
+      .then(function (res) {{ return res.json(); }})
+      .then(function (data) {{
+        if (!data || !data.ok) throw new Error('failed');
+        favoritesGrid.innerHTML = data.html || '';
+        if (data.keys) applyFavoriteKeys(data.keys);
+        if (favoritesStatus) {{
+          favoritesStatus.textContent = data.count
+            ? ''
+            : 'У вас поки немає обраного. Натисніть ♡ на картці товару в пошуку або акціях.';
+        }}
+      }})
+      .catch(function () {{
+        if (favoritesStatus) {{
+          favoritesStatus.textContent =
+            'Не вдалося завантажити обране. Спробуйте оновити сторінку.';
+        }}
+      }});
+  }}
+
+  loadFavoriteKeys();
+  loadFavorites();
+
   var all = Array.prototype.slice.call(document.querySelectorAll('.card'));
   var shown = {PAGE_SIZE};
   all.forEach(function (card, i) {{ card.hidden = i >= shown; }});
@@ -1446,7 +1946,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/feedback", "/api/session"):
+        if parsed.path not in ("/api/feedback", "/api/session", "/api/favorites"):
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
 
@@ -1480,6 +1980,101 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 },
             )
+            return
+
+        if parsed.path == "/api/favorites":
+            if not identity:
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return
+            user_id = identity["user_id"]
+            action = str(payload.get("action") or "").strip().lower()
+            key = str(payload.get("key") or "").strip()[:64]
+
+            if action == "add":
+                raw_product = payload.get("product")
+                if not key or not isinstance(raw_product, dict):
+                    self._send_json(400, {"ok": False, "error": "bad_product"})
+                    return
+                product = dict(raw_product)
+                product["history_key"] = key
+                added = FAVORITES.add(user_id, product)
+                if not added:
+                    count = FAVORITES.count(user_id)
+                    error = "limit" if count >= FAVORITE_LIMIT else "bad_product"
+                    self._send_json(400, {"ok": False, "error": error})
+                    return
+                keys = FAVORITES.keys(user_id)
+                self._send_json(
+                    200,
+                    {"ok": True, "key": added, "keys": keys, "count": len(keys)},
+                )
+                return
+
+            if action == "remove":
+                if not key:
+                    self._send_json(400, {"ok": False, "error": "missing_key"})
+                    return
+                removed = FAVORITES.remove(user_id, key)
+                keys = FAVORITES.keys(user_id)
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "removed": removed,
+                        "keys": keys,
+                        "count": len(keys),
+                    },
+                )
+                return
+
+            if action == "alert":
+                if not key:
+                    self._send_json(400, {"ok": False, "error": "missing_key"})
+                    return
+                mode = str(payload.get("mode") or "any").strip().lower()
+                if mode not in ALERT_MODES:
+                    self._send_json(400, {"ok": False, "error": "bad_mode"})
+                    return
+                target = payload.get("target_price")
+                percent = payload.get("alert_percent")
+                try:
+                    target_value = (
+                        float(target) if target not in (None, "") else None
+                    )
+                except (TypeError, ValueError):
+                    self._send_json(400, {"ok": False, "error": "bad_target"})
+                    return
+                try:
+                    percent_value = (
+                        float(percent) if percent not in (None, "") else 0.0
+                    )
+                except (TypeError, ValueError):
+                    self._send_json(400, {"ok": False, "error": "bad_percent"})
+                    return
+                if mode == "target" and (
+                    target_value is None or target_value <= 0
+                ):
+                    self._send_json(400, {"ok": False, "error": "bad_target"})
+                    return
+                if mode == "percent" and not (1 <= percent_value <= 90):
+                    self._send_json(400, {"ok": False, "error": "bad_percent"})
+                    return
+                saved = FAVORITES.set_alert(
+                    user_id,
+                    key,
+                    mode=mode,
+                    target_price=target_value,
+                    alert_percent=percent_value,
+                )
+                if not saved:
+                    self._send_json(404, {"ok": False, "error": "not_found"})
+                    return
+                self._send_json(
+                    200, {"ok": True, "keys": FAVORITES.keys(user_id)}
+                )
+                return
+
+            self._send_json(400, {"ok": False, "error": "bad_action"})
             return
 
         text = str(payload.get("text") or "").strip()[:2000]
@@ -1567,9 +2162,41 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
+        if parsed.path == "/api/favorites":
+            # Обране не потребує координат — відповідаємо без read_location.
+            identity = _validated_identity(self._init_data())
+            if not identity:
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return
+            user_id = identity["user_id"]
+            keys_only = (params.get("keys") or [""])[0].strip().lower()
+            if keys_only in ("1", "true", "yes"):
+                keys = FAVORITES.keys(user_id)
+                self._send_json(
+                    200, {"ok": True, "keys": keys, "count": len(keys)}
+                )
+                return
+            products = favorite_products(user_id)
+            keys = [
+                str(item.get("product_key") or "")
+                for item in products
+                if item.get("product_key")
+            ]
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "keys": keys,
+                    "count": len(products),
+                    "products": products,
+                    "html": "".join(render_card(item) for item in products),
+                },
+            )
+            return
+
         query = (params.get("q") or [""])[0].strip()
         active_tab = (params.get("tab") or ["search"])[0]
-        if active_tab not in ("search", "sales", "feedback"):
+        if active_tab not in ("search", "sales", "feedback", "favorites"):
             active_tab = "search"
         category = (params.get("category") or ["dairy"])[0]
         if category not in SALE_CATEGORIES:
@@ -1594,7 +2221,14 @@ class Handler(BaseHTTPRequestHandler):
             if not selected_stores:
                 selected_stores = list(STORES)
 
-        location = read_location(params)
+        if active_tab in ("feedback", "favorites") and parsed.path not in (
+            "/api/search",
+            "/api/sales",
+        ):
+            # Цим вкладкам координати не потрібні — не чекаємо повільні API.
+            location = {}
+        else:
+            location = read_location(params)
 
         products: list[dict] = []
         errors: list[tuple[str, str]] = []
@@ -1657,6 +2291,10 @@ class Handler(BaseHTTPRequestHandler):
             products = [p.to_dict() for p in found]
 
         attach_insights(products)
+        if products:
+            identity = _validated_identity(self._init_data())
+            if identity:
+                mark_favorite_products(products, identity["user_id"])
         html = render_page(
             query=query,
             products=products,

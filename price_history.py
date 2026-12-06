@@ -427,8 +427,13 @@ async def history_loop(
     interval_hours: float | None = None,
     initial_delay: float | None = None,
     queries: list[str] | None = None,
+    extra_queries: Callable[[], list[str]] | None = None,
 ) -> None:
-    """Фоновий цикл для worker'а бота."""
+    """Фоновий цикл для worker'а бота.
+
+    ``extra_queries`` викликається перед кожним проходом — так назви товарів
+    з обраного потрапляють в історію без перезапуску бота.
+    """
     interval = (
         env_interval_hours()
         if interval_hours is None
@@ -440,9 +445,17 @@ async def history_loop(
         await asyncio.sleep(delay)
     while True:
         try:
+            base = list(query_list) if query_list is not None else list(TRACKED_QUERIES)
+            if extra_queries is not None:
+                try:
+                    extra = extra_queries() or []
+                except Exception as exc:  # noqa: BLE001 — додаткові запити не критичні
+                    print(f"[history] Не вдалося отримати додаткові запити: {exc}", flush=True)
+                    extra = []
+                base = list(dict.fromkeys([*base, *extra]))
             result = await asyncio.to_thread(
                 history.snapshot_once,
-                query_list,
+                base,
             )
             print(
                 "[history] Збір завершено: "

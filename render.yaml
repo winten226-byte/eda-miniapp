@@ -45,6 +45,15 @@ services:
         value: "1"
       - key: HISTORY_INTERVAL_HOURS
         value: "6"
+      # Сповіщення про зниження ціни для обраного. ALERTS_ENABLED=0 вимикає їх.
+      - key: ALERTS_ENABLED
+        value: "1"
+      - key: ALERTS_INTERVAL_HOURS
+        value: "1"
+      - key: ALERTS_INITIAL_DELAY_SECONDS
+        value: "60"
+      - key: ALERTS_MAX_PER_RUN
+        value: "200"
       # Посилання на веб-сервіс підставляється автоматично
       - key: WEBAPP_URL
         fromService:

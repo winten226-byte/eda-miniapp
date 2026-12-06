@@ -15,6 +15,10 @@
     HISTORY_INTERVAL_HOURS — інтервал збору в годинах (типово 6)
     HISTORY_INITIAL_DELAY_SECONDS — затримка першого збору (типово 90)
     HISTORY_QUERIES — свої запити для історії через кому
+    ALERTS_ENABLED — ``0`` вимикає сповіщення про зниження ціни
+    ALERTS_INTERVAL_HOURS — інтервал перевірки (типово 1)
+    ALERTS_INITIAL_DELAY_SECONDS — затримка першої перевірки (типово 60)
+    ALERTS_MAX_PER_RUN — максимум повідомлень за один прохід
 """
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ from pathlib import Path
 from aiogram import Bot, Dispatcher
 
 from bot_handlers import register_handlers
+from favorites import FavoriteStore, alerts_loop, env_alerts_enabled
 from price_history import PriceHistory, history_loop
 from stats_store import StatsStore, parse_admin_ids
 
@@ -102,7 +107,26 @@ async def main() -> None:
 
     stats = StatsStore(admin_ids=parse_admin_ids())
     history = PriceHistory()
+    favorites = FavoriteStore()
     bot = Bot(token=token)
+
+    async def send_alert(user_id: str, text: str) -> bool:
+        try:
+            chat_id = int(str(user_id).strip())
+        except (TypeError, ValueError):
+            return False
+        try:
+            await bot.send_message(
+                chat_id,
+                text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+            return True
+        except Exception as exc:  # noqa: BLE001 — один користувач не зупиняє цикл
+            print(f"[alerts] Не вдалося надіслати {chat_id}: {exc}", flush=True)
+            return False
+
     dp = Dispatcher()
     register_handlers(
         dp,
@@ -111,23 +135,31 @@ async def main() -> None:
         reset_url=reset_webapp_url,
         stats=stats,
         history=history,
+        favorites=favorites,
         bot=bot,
     )
 
     history_task: asyncio.Task | None = None
+    alerts_task: asyncio.Task | None = None
     enabled = (os.getenv("HISTORY_ENABLED") or "1").strip().lower()
     if enabled not in ("0", "false", "no", "off"):
-        history_task = asyncio.create_task(history_loop(history))
+        history_task = asyncio.create_task(
+            history_loop(history, extra_queries=favorites.names_for_history)
+        )
+    if env_alerts_enabled():
+        alerts_task = asyncio.create_task(alerts_loop(favorites, send_alert))
 
     admins = ", ".join(str(item) for item in sorted(stats.admin_ids)) or "не налаштовано"
     print(f"Бот запущено. Адміністратори: {admins}", flush=True)
     try:
         await dp.start_polling(bot)
     finally:
-        if history_task is not None:
-            history_task.cancel()
+        for task in (history_task, alerts_task):
+            if task is None:
+                continue
+            task.cancel()
             try:
-                await history_task
+                await task
             except asyncio.CancelledError:
                 pass
 
