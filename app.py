@@ -30,7 +30,9 @@ from price_finder import (
     resolve_location,
     search_sales,
 )
-from stats_store import parse_admin_ids
+from price_history import PriceHistory, build_insight, product_key
+from stats_store import StatsStore, parse_admin_ids
+from telegram_auth import validate_init_data
 
 HOST = "0.0.0.0"
 PORT = 8000
@@ -71,6 +73,13 @@ FEEDBACK_MAX = 10  # повідомлень з однієї адреси за в
 _feedback_lock = threading.Lock()
 _feedback_hits: dict[str, list[float]] = defaultdict(list)
 
+# Спільне сховище користувачів, подій і відгуків. Підключення ліниве:
+# якщо база тимчасово недоступна, пошук цін продовжує працювати.
+STORE = StatsStore(admin_ids=parse_admin_ids())
+
+# Історія цін: підключення так само ліниве, щоб пошук не залежав від БД.
+HISTORY = PriceHistory()
+
 
 def feedback_allowed(address: str) -> bool:
     """Пропускає не більше FEEDBACK_MAX відгуків за FEEDBACK_WINDOW секунд."""
@@ -100,7 +109,14 @@ def _bot_token() -> str:
     return ""
 
 
-def notify_admins(category: str, text: str, name: str, username: str, user_id: str) -> tuple[bool, str]:
+def notify_admins(
+    category: str,
+    text: str,
+    name: str,
+    username: str,
+    user_id: str,
+    verified: bool = False,
+) -> tuple[bool, str]:
     """Надіслати відгук адміністраторам через Telegram Bot API.
 
     Працює незалежно від того, як відкрито Mini App (кнопка, меню чи пряме
@@ -119,6 +135,8 @@ def notify_admins(category: str, text: str, name: str, username: str, user_id: s
         who += f" (@{username})"
     if user_id:
         who += f" · id {user_id}"
+    if verified:
+        who += " · ✅ Telegram"
     message = (
         f"💬 <b>Новий відгук з Mini App</b> [{label}]\n"
         f"Від: {html_lib.escape(who)}\n\n"
@@ -143,6 +161,34 @@ def notify_admins(category: str, text: str, name: str, username: str, user_id: s
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
             print(f"[feedback] Не вдалося повідомити {admin_id}: {exc}", flush=True)
     return (True, "") if delivered else (False, "delivery_failed")
+
+
+def _validated_identity(init_data: str) -> dict | None:
+    """Розібрати ``initData`` і повернути дані користувача, якщо підпис валідний."""
+    init_data = (init_data or "").strip()
+    if not init_data:
+        return None
+    token = _bot_token()
+    if not token:
+        return None
+    validated = validate_init_data(init_data, token)
+    if not validated:
+        return None
+    user = validated.get("user") or {}
+    user_id = str(user.get("id") or "").strip()
+    if not user_id:
+        return None
+    name = " ".join(
+        part
+        for part in (user.get("first_name"), user.get("last_name"))
+        if part
+    ).strip()
+    return {
+        "user_id": user_id[:40],
+        "username": str(user.get("username") or "")[:120],
+        "name": (name or "Невідомий")[:120],
+        "user": user,
+    }
 
 
 def local_ip() -> str:
@@ -277,6 +323,62 @@ def price_text(product: dict) -> str:
     return f"{product['price']:.2f} <small>грн</small>"
 
 
+def sparkline(points: list[dict] | None, width: float = 66, height: float = 22) -> str:
+    """Компактний SVG-графік історії ціни без JavaScript."""
+    values: list[float] = []
+    for point in points or []:
+        try:
+            values.append(float(point.get("value")))
+        except (TypeError, ValueError):
+            continue
+    if len(values) < 2:
+        return ""
+    pad = 2.5
+    low, high = min(values), max(values)
+    span = high - low
+    step = (width - 2 * pad) / (len(values) - 1)
+    coords: list[str] = []
+    for index, value in enumerate(values):
+        x = pad + index * step
+        if span <= 0:
+            y = height / 2
+        else:
+            y = height - pad - (height - 2 * pad) * ((value - low) / span)
+        coords.append(f"{x:.1f},{y:.1f}")
+    label = f"Динаміка ціни: від {low:.2f} до {high:.2f} грн"
+    return (
+        f"<svg class='spark' viewBox='0 0 {width:g} {height:g}' role='img' "
+        f"aria-label='{esc(label)}'>"
+        f"<polyline points='{' '.join(coords)}'/></svg>"
+    )
+
+
+def render_insight(insight: dict | None) -> str:
+    """Бейдж і графік на картці товару."""
+    if not isinstance(insight, dict) or not insight:
+        return ""
+    verdict = str(insight.get("verdict") or "neutral")
+    if verdict not in ("buy", "good", "wait", "neutral"):
+        verdict = "neutral"
+    label = esc(insight.get("label") or "")
+    note = esc(insight.get("note") or "")
+    title = esc(insight.get("title") or label)
+    spark = sparkline(insight.get("points"))
+    note_html = f"<span class='insight-note'> · {note}</span>" if note else ""
+    return (
+        f"<div class='insight insight-{verdict}' title='{title}'>"
+        f"{spark}<span class='insight-text'><b>{label}</b>{note_html}</span>"
+        "</div>"
+    )
+
+
+def attach_insights(products: list[dict]) -> list[dict]:
+    """Додати історію цін до товарів перед рендером або JSON-відповіддю."""
+    if products:
+        HISTORY.stats_for_products(products)
+    return products
+
+
 def render_card(product: dict) -> str:
     unit_price = product.get("unit_price")
     if unit_price is not None:
@@ -304,6 +406,8 @@ def render_card(product: dict) -> str:
             "title='Ціна з онлайн-каталогу; у магазині акція може відрізнятися'>"
             f"знижка {esc(channel)}</span>"
         )
+
+    insight_html = render_insight(product.get("insight"))
 
     sale = product.get("sale_type", "packed")
     form = product.get("form", "свіжий")
@@ -344,6 +448,7 @@ def render_card(product: dict) -> str:
         </div>
         <div class="name" title="{esc(product['name'])}">{esc(product['name'])}</div>
         <div class="meta">{weight_html}{up_html}</div>
+        {insight_html}
         <div class="bottom">
           <div class="prices">{price_text(product)}{old_html}{discount_html}</div>
           {link}
@@ -631,6 +736,9 @@ def render_page(
     --muted: #94a0bd;
     --green: #34d399;
     --accent: #7c5cff;
+    --amber: #fbbf24;
+    --blue: #60a5fa;
+    --rose: #fca5a5;
     --shadow: 0 18px 50px rgba(0,0,0,.35);
     --radius: 18px;
   }}
@@ -858,6 +966,44 @@ def render_page(
     font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 999px;
     background: rgba(248,113,113,.16); color: #fca5a5;
   }}
+  .insight {{
+    display: flex; align-items: center; gap: 8px; margin-top: 7px;
+    padding: 5px 9px; border-radius: 12px; border: 1px solid var(--border);
+    background: var(--surface-2); font-size: 11.5px; line-height: 1.25;
+    min-width: 0; color: var(--muted);
+  }}
+  .insight .spark {{ flex: 0 0 66px; width: 66px; height: 22px; }}
+  .spark {{ display: block; overflow: visible; }}
+  .spark polyline {{
+    fill: none; stroke: currentColor; stroke-width: 1.8;
+    stroke-linecap: round; stroke-linejoin: round;
+  }}
+  .insight-text {{
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }}
+  .insight-text b {{ color: var(--text); font-weight: 800; }}
+  .insight-note {{ color: var(--muted); font-weight: 500; }}
+  .insight-buy {{
+    color: var(--green); border-color: rgba(52,211,153,.35);
+    background: rgba(52,211,153,.10);
+  }}
+  .insight-buy b {{ color: var(--green); }}
+  .insight-good {{
+    color: #38bdf8; border-color: rgba(56,189,248,.30);
+    background: rgba(56,189,248,.08);
+  }}
+  .insight-good b {{ color: #38bdf8; }}
+  .insight-wait {{
+    color: var(--amber); border-color: rgba(251,191,36,.32);
+    background: rgba(251,191,36,.08);
+  }}
+  .insight-wait b {{ color: var(--amber); }}
+  .insight-neutral b {{ color: var(--text); }}
+  body[data-theme="light"] .insight-buy {{ background: rgba(5,150,105,.08); }}
+  body[data-theme="light"] .insight-good {{ color: #0284c7; }}
+  body[data-theme="light"] .insight-good b {{ color: #0369a1; }}
+  body[data-theme="light"] .insight-wait {{ color: #b45309; }}
+  body[data-theme="light"] .insight-wait b {{ color: #b45309; }}
   .go {{
     flex: 0 0 auto; width: 34px; height: 34px; border-radius: 10px;
     display: grid; place-items: center; text-decoration: none;
@@ -952,6 +1098,24 @@ def render_page(
     tg.ready();
     tg.expand();
   }}
+
+  // --- Облік відкриття Mini App (лише з підписом Telegram) ---
+  try {{
+    var lastSession = parseInt(sessionStorage.getItem('gde-session-at') || '0', 10) || 0;
+    if (tg && tg.initData && Date.now() - lastSession > 30 * 60 * 1000) {{
+      fetch('/api/session', {{
+        method: 'POST',
+        headers: {{ 'Content-Type': 'application/json', 'X-Telegram-Init-Data': tg.initData }},
+        body: '{{}}'
+      }})
+        .then(function (res) {{
+          if (res.ok) {{
+            try {{ sessionStorage.setItem('gde-session-at', String(Date.now())); }} catch (err) {{}}
+          }}
+        }})
+        .catch(function () {{}});
+    }}
+  }} catch (err) {{}}
 
   var btn = document.getElementById('theme');
   var defaultTheme = (tg && tg.colorScheme === 'light') ? 'light' : 'dark';
@@ -1167,7 +1331,10 @@ def render_page(
       }}
       fetch('/api/feedback', {{
         method: 'POST',
-        headers: {{ 'Content-Type': 'application/json' }},
+        headers: {{
+          'Content-Type': 'application/json',
+          'X-Telegram-Init-Data': tg && tg.initData ? tg.initData : ''
+        }},
         body: JSON.stringify(payload)
       }})
         .then(function (res) {{
@@ -1252,26 +1419,67 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_POST(self) -> None:  # noqa: N802
-        parsed = urlparse(self.path)
-        if parsed.path != "/api/feedback":
-            self._send_json(404, {"ok": False, "error": "not_found"})
-            return
-
+    def _read_json(self) -> tuple[dict | None, str | None]:
+        """Прочитати JSON-тіло запиту. Повертає ``(payload, error)``."""
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except (TypeError, ValueError):
             length = 0
         if length <= 0 or length > 20000:
-            self._send_json(413, {"ok": False, "error": "bad_length"})
-            return
+            return None, "bad_length"
         try:
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
         except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
-            self._send_json(400, {"ok": False, "error": "bad_json"})
-            return
+            return None, "bad_json"
         if not isinstance(payload, dict):
-            self._send_json(400, {"ok": False, "error": "bad_json"})
+            return None, "bad_json"
+        return payload, None
+
+    def _init_data(self, payload: dict | None = None) -> str:
+        """Дані Mini App: заголовок від frontend або поле в тілі запиту."""
+        header = (self.headers.get("X-Telegram-Init-Data") or "").strip()
+        if header:
+            return header
+        if payload:
+            return str(payload.get("initData") or "").strip()
+        return ""
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path not in ("/api/feedback", "/api/session"):
+            self._send_json(404, {"ok": False, "error": "not_found"})
+            return
+
+        payload, error = self._read_json()
+        if error:
+            status = 413 if error == "bad_length" else 400
+            self._send_json(status, {"ok": False, "error": error})
+            return
+        assert payload is not None
+
+        identity = _validated_identity(self._init_data(payload))
+
+        if parsed.path == "/api/session":
+            if not identity:
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return
+            STORE.touch_identity(
+                identity["user_id"],
+                identity["username"],
+                identity["name"],
+                "webapp",
+            )
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "user": {
+                        "id": identity["user_id"],
+                        "name": identity["name"],
+                        "username": identity["username"],
+                    },
+                },
+            )
             return
 
         text = str(payload.get("text") or "").strip()[:2000]
@@ -1286,15 +1494,40 @@ class Handler(BaseHTTPRequestHandler):
         category = str(payload.get("category") or "other")
         if category not in FEEDBACK_CATEGORIES:
             category = "other"
-        name = str(payload.get("name") or "").strip()[:120]
-        username = str(payload.get("username") or "").strip()[:120]
-        user_id = str(payload.get("user_id") or "").strip()[:40]
+        if identity:
+            user_id = identity["user_id"]
+            username = identity["username"]
+            name = identity["name"]
+        else:
+            user_id = str(payload.get("user_id") or "").strip()[:40]
+            username = str(payload.get("username") or "").strip()[:120]
+            name = str(payload.get("name") or "").strip()[:120]
 
-        delivered, error = notify_admins(category, text, name, username, user_id)
-        if delivered:
-            self._send_json(200, {"ok": True})
+        entry_id = STORE.add_feedback(
+            user_id=user_id or None,
+            username=username,
+            name=name,
+            category=category,
+            text=text,
+            source="miniapp",
+            verified=bool(identity),
+        )
+        delivered, error = notify_admins(
+            category,
+            text,
+            name,
+            username,
+            user_id,
+            verified=bool(identity),
+        )
+        if delivered or entry_id:
+            self._send_json(
+                200,
+                {"ok": True, "id": entry_id, "delivered": delivered},
+            )
         else:
             self._send_json(503, {"ok": False, "error": error})
+
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -1335,11 +1568,40 @@ class Handler(BaseHTTPRequestHandler):
 
         products: list[dict] = []
         errors: list[tuple[str, str]] = []
+        if parsed.path == "/api/history":
+            key = (params.get("key") or [""])[0].strip()
+            if not key:
+                store = (params.get("store") or [""])[0].strip()
+                url = (params.get("url") or [""])[0].strip()
+                name = (params.get("name") or [""])[0].strip()
+                if not store or not (url or name):
+                    self._send_json(400, {"ok": False, "error": "missing_key"})
+                    return
+                key = product_key(store, url, name)
+            try:
+                days = int((params.get("days") or ["90"])[0])
+            except ValueError:
+                days = 90
+            days = max(7, min(days, 400))
+            stats = HISTORY.price_stats([key], days).get(key)
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "key": key,
+                    "days": days,
+                    "stats": stats,
+                    "insight": build_insight(stats, days=days) if stats else None,
+                },
+            )
+            return
+
         if parsed.path == "/api/search":
             found, errors = find_products(
                 query or "продукт", selected_stores, limit, location=location
             )
             products = [p.to_dict() for p in found]
+            attach_insights(products)
             payload = json.dumps(
                 {
                     "query": query,
@@ -1361,10 +1623,12 @@ class Handler(BaseHTTPRequestHandler):
             found, errors = search_sales(
                 category, selected_stores, limit, location=location
             )
+            sale_products = [p.to_dict() for p in found]
+            attach_insights(sale_products)
             payload = json.dumps(
                 {
                     "category": category,
-                    "products": [p.to_dict() for p in found],
+                    "products": sale_products,
                     "errors": errors,
                     "location": location,
                 },
@@ -1390,6 +1654,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
             products = [p.to_dict() for p in found]
 
+        attach_insights(products)
         html = render_page(
             query=query,
             products=products,

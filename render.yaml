@@ -1,15 +1,3 @@
-envVarGroups:
-  # Спільні секрети для веб-сервісу та worker'а бота.
-  # Значення вводяться один раз під час створення/оновлення Blueprint.
-  - name: gde-deeshevle-secrets
-    envVars:
-      - key: BOT_TOKEN
-        sync: false
-      # ID адміністраторів для /stats, /feedbacks і повідомлень про відгуки.
-      # 1591310608 уже доданий у stats_store.py — можна лишити порожнім.
-      - key: ADMIN_IDS
-        sync: false
-
 services:
   # Mini App + API (веб-сервер)
   - type: web
@@ -22,8 +10,16 @@ services:
     envVars:
       - key: PYTHONUNBUFFERED
         value: "1"
-      # BOT_TOKEN потрібен веб-сервісу, щоб пересилати відгуки з Mini App.
-      - fromGroup: gde-deeshevle-secrets
+      # BOT_TOKEN потрібен веб-сервісу, щоб перевіряти initData та пересилати відгуки.
+      - key: BOT_TOKEN
+        sync: false
+      # ID адміністраторів для /stats, /feedbacks і повідомлень про відгуки.
+      # 1591310608 уже доданий у stats_store.py — можна лишити порожнім.
+      - key: ADMIN_IDS
+        sync: false
+      # PostgreSQL (рекомендовано безкоштовний Neon). Без нього — локальний SQLite.
+      - key: DATABASE_URL
+        sync: false
 
   # Telegram-бот (фоновий worker)
   - type: worker
@@ -36,7 +32,14 @@ services:
     envVars:
       - key: PYTHONUNBUFFERED
         value: "1"
-      - fromGroup: gde-deeshevle-secrets
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_IDS
+        sync: false
+      # Той самий DATABASE_URL, що й у web-сервісу — інакше бот не бачить
+      # користувачів і відгуки Mini App.
+      - key: DATABASE_URL
+        sync: false
       # Посилання на веб-сервіс підставляється автоматично
       - key: WEBAPP_URL
         fromService:

@@ -1,0 +1,15 @@
+# Локальні дані та секрети
+stats.json
+eda.db
+eda.db-shm
+eda.db-wal
+bot_token.txt
+webapp_url.txt
+tunnel_url.txt
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/

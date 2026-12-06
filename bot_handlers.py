@@ -28,6 +28,7 @@ from aiogram.types import (
 )
 
 from price_finder import resolve_location
+from price_history import PriceHistory
 from stats_store import StatsStore
 
 HERE = Path(__file__).resolve().parent
@@ -135,6 +136,8 @@ def format_feedbacks(items: list[dict], page: int, total: int) -> str:
         who = html.escape(item.get("name") or "Невідомий")
         if item.get("username"):
             who += f" (@{html.escape(item['username'])})"
+        if item.get("verified"):
+            who += " ✅"
         text = html.escape(str(item.get("text", ""))[:300])
         lines.append(
             f"#{item.get('id')} [{label}] від {who}\n{text}\n"
@@ -169,10 +172,29 @@ def format_summary(summary: dict) -> str:
             )
     lines += [
         "",
-        "Дані зберігаються у <code>stats.json</code>.",
+        "Дані зберігаються у спільній базі (PostgreSQL або SQLite).",
         "Останні відгуки — командою /feedbacks.",
     ]
     return "\n".join(lines)
+
+
+def format_history(overview: dict) -> str:
+    """Огляд зібраної історії цін для адмінської команди /history."""
+    snapshots = int(overview.get("snapshots") or 0)
+    products = int(overview.get("products") or 0)
+    stamp = str(overview.get("last_captured") or "").replace("T", " ")[:16]
+    return "\n".join(
+        [
+            "📈 <b>Історія цін</b>",
+            "",
+            f"🧾 Знімків: <b>{snapshots}</b>",
+            f"🛍️ Товарів: <b>{products}</b>",
+            f"🕒 Останній збір: <b>{html.escape(stamp or '—')}</b>",
+            "",
+            "Фоновий збір запускає worker бота (HISTORY_ENABLED=1).",
+            "Підказки «купувати зараз / зачекати» показуються у Mini App.",
+        ]
+    )
 
 
 def register_handlers(
@@ -182,6 +204,7 @@ def register_handlers(
     save_url: Callable[[str], None],
     reset_url: Callable[[], None],
     stats: StatsStore,
+    history: PriceHistory,
     bot: Bot,
 ) -> None:
     """Реєструє всі обробники. Викликається з ``bot.py``."""
@@ -359,6 +382,25 @@ def register_handlers(
             reply_markup=build_reply_kb(get_url()),
         )
 
+    @dp.message(Command("history"))
+    async def cmd_history(message: Message) -> None:
+        if not stats.admin_ids or message.from_user.id not in stats.admin_ids:
+            await message.answer("Ця команда доступна лише адміністраторам.")
+            return
+        overview = history.overview()
+        if not overview or not overview.get("snapshots"):
+            await message.answer(
+                "Історія цін ще не збиралася. Перевірте HISTORY_ENABLED "
+                "у worker'і бота.",
+                reply_markup=build_reply_kb(get_url()),
+            )
+            return
+        await message.answer(
+            format_history(overview),
+            parse_mode="HTML",
+            reply_markup=build_reply_kb(get_url()),
+        )
+
     @dp.message(Command("feedbacks"))
     async def cmd_feedbacks(message: Message) -> None:
         if not stats.admin_ids or message.from_user.id not in stats.admin_ids:
@@ -511,8 +553,12 @@ async def save_feedback(
     """Зберегти відгук і сповістити адміністраторів."""
     entry_id = stats.add_feedback(user, category, text)
     label = FEEDBACK_CATEGORIES.get(category, "✍️ Інше")
+    if entry_id:
+        title = f"💬 <b>Новий відгук #{entry_id}</b> [{label}]"
+    else:
+        title = f"💬 <b>Новий відгук</b> [{label}] (не збережено в БД)"
     notification = (
-        f"💬 <b>Новий відгук #{entry_id}</b> [{label}]\n"
+        f"{title}\n"
         f"Від: {html.escape(user_label(user))}\n\n"
         f"{html.escape(text)}"
     )

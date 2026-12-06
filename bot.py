@@ -8,7 +8,9 @@
     WEBAPP_URL  — HTTPS-посилання на Mini App (інакше береться з tunnel_url.txt);
                   /seturl зберігає перевизначення у webapp_url.txt, /reseturl — скасовує його
     ADMIN_IDS   — Telegram ID адміністраторів через кому (для /stats і відгуків)
-    STATS_FILE  — шлях до файлу статистики (за замовчуванням stats.json)
+    DATABASE_URL — PostgreSQL для спільних даних web і worker (рекомендовано)
+    SQLITE_PATH  — шлях до локальної SQLite (за замовчуванням eda.db)
+    STATS_FILE   — старий stats.json для одноразового автоімпорту
 """
 from __future__ import annotations
 
