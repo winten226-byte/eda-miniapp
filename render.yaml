@@ -40,6 +40,11 @@ services:
       # користувачів і відгуки Mini App.
       - key: DATABASE_URL
         sync: false
+      # Фоновий збір історії цін. HISTORY_ENABLED=0 вимикає його.
+      - key: HISTORY_ENABLED
+        value: "1"
+      - key: HISTORY_INTERVAL_HOURS
+        value: "6"
       # Посилання на веб-сервіс підставляється автоматично
       - key: WEBAPP_URL
         fromService:

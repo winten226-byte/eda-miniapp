@@ -11,6 +11,10 @@
     DATABASE_URL — PostgreSQL для спільних даних web і worker (рекомендовано)
     SQLITE_PATH  — шлях до локальної SQLite (за замовчуванням eda.db)
     STATS_FILE   — старий stats.json для одноразового автоімпорту
+    HISTORY_ENABLED — ``0`` вимикає фоновий збір історії цін
+    HISTORY_INTERVAL_HOURS — інтервал збору в годинах (типово 6)
+    HISTORY_INITIAL_DELAY_SECONDS — затримка першого збору (типово 90)
+    HISTORY_QUERIES — свої запити для історії через кому
 """
 from __future__ import annotations
 
@@ -23,6 +27,7 @@ from pathlib import Path
 from aiogram import Bot, Dispatcher
 
 from bot_handlers import register_handlers
+from price_history import PriceHistory, history_loop
 from stats_store import StatsStore, parse_admin_ids
 
 HERE = Path(__file__).resolve().parent
@@ -96,6 +101,7 @@ async def main() -> None:
         )
 
     stats = StatsStore(admin_ids=parse_admin_ids())
+    history = PriceHistory()
     bot = Bot(token=token)
     dp = Dispatcher()
     register_handlers(
@@ -104,12 +110,26 @@ async def main() -> None:
         save_url=save_webapp_url,
         reset_url=reset_webapp_url,
         stats=stats,
+        history=history,
         bot=bot,
     )
 
+    history_task: asyncio.Task | None = None
+    enabled = (os.getenv("HISTORY_ENABLED") or "1").strip().lower()
+    if enabled not in ("0", "false", "no", "off"):
+        history_task = asyncio.create_task(history_loop(history))
+
     admins = ", ".join(str(item) for item in sorted(stats.admin_ids)) or "не налаштовано"
     print(f"Бот запущено. Адміністратори: {admins}", flush=True)
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot)
+    finally:
+        if history_task is not None:
+            history_task.cancel()
+            try:
+                await history_task
+            except asyncio.CancelledError:
+                pass
 
 
 if __name__ == "__main__":

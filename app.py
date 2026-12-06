@@ -1537,6 +1537,36 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         params = parse_qs(parsed.query)
+        if parsed.path == "/api/history":
+            # Історії не потрібні координати й магазини, тому відповідаємо
+            # одразу — без повільного визначення локації.
+            key = (params.get("key") or [""])[0].strip()
+            if not key:
+                store = (params.get("store") or [""])[0].strip()
+                url = (params.get("url") or [""])[0].strip()
+                name = (params.get("name") or [""])[0].strip()
+                if not store or not (url or name):
+                    self._send_json(400, {"ok": False, "error": "missing_key"})
+                    return
+                key = product_key(store, url, name)
+            try:
+                days = int((params.get("days") or ["90"])[0])
+            except ValueError:
+                days = 90
+            days = max(7, min(days, 400))
+            stats = HISTORY.price_stats([key], days).get(key)
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "key": key,
+                    "days": days,
+                    "stats": stats,
+                    "insight": build_insight(stats, days=days) if stats else None,
+                },
+            )
+            return
+
         query = (params.get("q") or [""])[0].strip()
         active_tab = (params.get("tab") or ["search"])[0]
         if active_tab not in ("search", "sales", "feedback"):
@@ -1568,34 +1598,6 @@ class Handler(BaseHTTPRequestHandler):
 
         products: list[dict] = []
         errors: list[tuple[str, str]] = []
-        if parsed.path == "/api/history":
-            key = (params.get("key") or [""])[0].strip()
-            if not key:
-                store = (params.get("store") or [""])[0].strip()
-                url = (params.get("url") or [""])[0].strip()
-                name = (params.get("name") or [""])[0].strip()
-                if not store or not (url or name):
-                    self._send_json(400, {"ok": False, "error": "missing_key"})
-                    return
-                key = product_key(store, url, name)
-            try:
-                days = int((params.get("days") or ["90"])[0])
-            except ValueError:
-                days = 90
-            days = max(7, min(days, 400))
-            stats = HISTORY.price_stats([key], days).get(key)
-            self._send_json(
-                200,
-                {
-                    "ok": True,
-                    "key": key,
-                    "days": days,
-                    "stats": stats,
-                    "insight": build_insight(stats, days=days) if stats else None,
-                },
-            )
-            return
-
         if parsed.path == "/api/search":
             found, errors = find_products(
                 query or "продукт", selected_stores, limit, location=location
