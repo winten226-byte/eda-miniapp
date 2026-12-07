@@ -227,3 +227,23 @@ class StatsStore:
         except Exception as exc:  # noqa: BLE001
             print(f"[db] Не вдалося прочитати відгуки: {exc}", flush=True)
         return []
+
+    def record_referral(self, referrer_id: str, referred_id: str) -> bool:
+        db = self._get_db()
+        if db is None:
+            return False
+        try:
+            return db.record_referral(referrer_id, referred_id)
+        except Exception as exc:  # noqa: BLE001
+            self._disable_db(exc)
+            return False
+
+    def referral_count(self, referrer_id: str) -> int:
+        db = self._get_db()
+        if db is None:
+            return 0
+        try:
+            return db.referral_count(referrer_id)
+        except Exception as exc:  # noqa: BLE001
+            self._disable_db(exc)
+            return 0

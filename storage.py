@@ -252,6 +252,15 @@ class Database:
                 updated_at TEXT NOT NULL
             )
             """,
+            f"""
+            CREATE TABLE IF NOT EXISTS referrals (
+                id {id_type},
+                referrer_id TEXT NOT NULL,
+                referred_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE (referred_id)
+            )
+            """,
             "CREATE INDEX IF NOT EXISTS idx_users_last_seen ON users(last_seen)",
             "CREATE INDEX IF NOT EXISTS idx_users_first_seen ON users(first_seen)",
             "CREATE INDEX IF NOT EXISTS idx_feedbacks_created ON feedbacks(created_at)",
@@ -261,6 +270,7 @@ class Database:
             "CREATE INDEX IF NOT EXISTS idx_snapshots_captured ON price_snapshots(captured_at)",
             "CREATE INDEX IF NOT EXISTS idx_favorites_user ON favorites(user_id, created_at)",
             "CREATE INDEX IF NOT EXISTS idx_favorites_key ON favorites(product_key)",
+            "CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_id, created_at)",
         ]
         with self._lock, self._connect() as conn:
             for statement in statements:
@@ -1029,7 +1039,7 @@ class Database:
         return bool(row[0])
 
     def favorite_names(self, limit: int = 40) -> list[str]:
-        """Назви товарів з обраного — щоб збирати для них історію цін."""
+        """????? ??????? ? ???????? ? ??? ????????? ??? ????? ??????? ???."""
         with self._connect() as conn:
             rows = self._rows(
                 conn.execute(
@@ -1042,7 +1052,69 @@ class Database:
             )
         return [str(row["name"]).strip() for row in rows if str(row["name"]).strip()]
 
-    # ---------- Міграція зі stats.json ----------
+    # ---------- ???????? / ?????????? ----------
+
+    def record_referral(self, referrer_id: str, referred_id: str) -> bool:
+        """????????, ??? ???????? ??????????? (???? ?????? ???)."""
+        referrer = str(referrer_id or "").strip()
+        referred = str(referred_id or "").strip()
+        if not referrer or not referred or referrer == referred:
+            return False
+        now = iso_now()
+        with self._lock, self._connect() as conn:
+            exists = self._rows(
+                conn.execute(
+                    self._sql(
+                        "SELECT id FROM referrals WHERE referred_id = ? LIMIT 1"
+                    ),
+                    (referred,),
+                )
+            )
+            if exists:
+                return False
+            conn.execute(
+                self._sql(
+                    """
+                    INSERT INTO referrals (referrer_id, referred_id, created_at)
+                    VALUES (?, ?, ?)
+                    """
+                ),
+                (referrer, referred, now),
+            )
+            conn.execute(
+                self._sql(
+                    """
+                    INSERT INTO events (user_id, event, meta, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """
+                ),
+                (
+                    referred,
+                    "referral",
+                    json.dumps({"referrer_id": referrer}, ensure_ascii=False),
+                    now,
+                ),
+            )
+        return True
+
+    def referral_count(self, referrer_id: str) -> int:
+        """??????? ???????????? ??????? ?? ??????????? ??????????."""
+        referrer = str(referrer_id or "").strip()
+        if not referrer:
+            return 0
+        with self._connect() as conn:
+            rows = self._rows(
+                conn.execute(
+                    self._sql(
+                        "SELECT COUNT(*) AS count FROM referrals WHERE referrer_id = ?"
+                    ),
+                    (referrer,),
+                )
+            )
+        row = rows[0] if rows else {}
+        return int((row or {}).get("count") or 0)
+
+    # ---------- ???????? ?? stats.json ----------
 
     def import_legacy(self, path: Path) -> None:
         """Імпортувати старий JSON один раз. Повторний запуск нічого не робить."""

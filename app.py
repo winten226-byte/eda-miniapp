@@ -554,6 +554,18 @@ def render_card(product: dict) -> str:
 
     fav_button = render_favorite_button(product)
     alert_button = render_alert_button(product)
+    share_payload = {
+        "name": product.get("name") or "",
+        "store": product.get("store") or "",
+        "price": product.get("price") or 0,
+        "old_price": product.get("old_price"),
+        "url": product.get("url") or "",
+    }
+    share_button = (
+        "<button class='share-btn' type='button' "
+        f"data-share='{esc(json.dumps(share_payload, ensure_ascii=False))}' "
+        "title='Поділитися' aria-label='Поділитися'>⤴</button>"
+    )
 
     return f"""
     <article class="card">
@@ -574,6 +586,7 @@ def render_card(product: dict) -> str:
           <div class="actions">
             {alert_button}
             {fav_button}
+            {share_button}
             {link}
           </div>
         </div>
@@ -1297,14 +1310,15 @@ def render_page(
   }}
   .go-muted {{ opacity: .4; }}
   .actions {{ display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }}
-  .fav-btn, .alert-btn {{
+  .fav-btn, .alert-btn, .share-btn {{
     width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--border);
     background: var(--surface); color: var(--muted); font-size: 18px; line-height: 1;
     display: grid; place-items: center; cursor: pointer; padding: 0;
     transition: transform .12s ease, background .12s ease, color .12s ease;
   }}
-  .fav-btn:hover, .alert-btn:hover {{ background: var(--surface-2); }}
-  .fav-btn:active, .alert-btn:active {{ transform: scale(.94); }}
+  .fav-btn:hover, .alert-btn:hover, .share-btn:hover {{ background: var(--surface-2); }}
+  .fav-btn:active, .alert-btn:active, .share-btn:active {{ transform: scale(.94); }}
+  .share-btn {{ font-size: 16px; }}
   .fav-btn.is-active {{
     color: #fb7185; border-color: rgba(251,113,133,.4);
     background: rgba(251,113,133,.14);
@@ -2286,6 +2300,37 @@ def render_page(
         settings = {{}};
       }}
       openAlertSheet(null, bell.getAttribute('data-alert-key') || '', settings);
+      return;
+    }}
+    var shareBtn = e.target.closest('.share-btn[data-share]');
+    if (shareBtn) {{
+      var item = {{}};
+      try {{
+        item = JSON.parse(shareBtn.getAttribute('data-share') || '{{}}');
+      }} catch (err) {{
+        item = {{}};
+      }}
+      var name = String(item.name || 'Товар');
+      var store = String(item.store || '');
+      var price = item.price != null ? Number(item.price) : null;
+      var oldPrice = item.old_price != null ? Number(item.old_price) : null;
+      var productUrl = String(item.url || '');
+      var lines = ['🛒 ' + name];
+      if (store) lines.push('🏪 ' + store);
+      if (price != null && isFinite(price)) lines.push('💰 ' + price.toFixed(2) + ' грн');
+      if (oldPrice != null && isFinite(oldPrice)) lines.push('Було: ' + oldPrice.toFixed(2) + ' грн');
+      if (productUrl) lines.push(productUrl);
+      var text = lines.join('\n');
+      var shareLink = 'https://t.me/share/url?url='
+        + encodeURIComponent(productUrl || window.location.href)
+        + '&text=' + encodeURIComponent(text);
+      if (tg && typeof tg.openTelegramLink === 'function') {{
+        tg.openTelegramLink(shareLink);
+      }} else if (navigator.share) {{
+        navigator.share({{ title: name, text: text, url: productUrl || window.location.href }}).catch(function () {{}});
+      }} else {{
+        window.open(shareLink, '_blank', 'noopener');
+      }}
       return;
     }}
     var btn = e.target.closest('.fav-btn[data-fav-key]');

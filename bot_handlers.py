@@ -20,6 +20,9 @@ from aiogram.types import (
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InlineQuery,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
@@ -27,7 +30,7 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from price_finder import resolve_location
+from price_finder import STORES, find_products, resolve_location
 from price_history import PriceHistory
 from favorites import ALERT_LABELS, FavoriteStore
 from stats_store import StatsStore
@@ -252,6 +255,30 @@ def register_handlers(
         await state.clear()
         stats.touch(message.from_user, "start")
 
+        # ?????????? ?????????: /start ref_<id>
+        raw = (message.text or "").strip()
+        parts = raw.split(maxsplit=1)
+        payload = parts[1].strip() if len(parts) > 1 else ""
+        referrer_id = ""
+        if payload.lower().startswith("ref_"):
+            referrer_id = payload[4:].strip()
+        elif payload.lower().startswith("ref"):
+            referrer_id = payload[3:].strip()
+        if referrer_id.isdigit() and message.from_user:
+            own_id = str(message.from_user.id)
+            if referrer_id != own_id:
+                recorded = stats.record_referral(referrer_id, own_id)
+                if recorded:
+                    try:
+                        await bot.send_message(
+                            int(referrer_id),
+                            f"?? ?? ????? ?????????? ?????????? ????? ??????????!\n"
+                            f"?????? ?????????: <b>{stats.referral_count(referrer_id)}</b>",
+                            parse_mode="HTML",
+                        )
+                    except Exception:
+                        pass
+
         # Реплай-клавіатуру показуємо окремим повідомленням — вона з'явиться завжди.
         await message.answer(
             "Користуйтеся кнопками нижче 👇",
@@ -438,6 +465,48 @@ def register_handlers(
             reply_markup=build_reply_kb(get_url()),
         )
 
+    @dp.message(Command("invite"))
+    @dp.message(Command("share"))
+    async def cmd_invite(message: Message) -> None:
+        stats.touch(message.from_user, "invite")
+        me = await message.bot.get_me()
+        username = (getattr(me, "username", None) or "").strip()
+        uid = str(message.from_user.id)
+        if not username:
+            await message.answer(
+                "?? ??????? ???????? ?????????. ????????? ???????.",
+                reply_markup=build_reply_kb(get_url()),
+            )
+            return
+        link = f"https://t.me/{username}?start=ref_{uid}"
+        count = stats.referral_count(uid)
+        share_text = (
+            "?? ??????, ???? ??????? ???: ???????? ???? ? ??????, ???, ?????, "
+            "?????, ???? ? ???????. ???????, ?? ??????? ?????? ????????."
+        )
+        share_url = (
+            "https://t.me/share/url?url="
+            + html.escape(link, quote=True)
+            + "&text="
+            + html.escape(share_text, quote=True)
+        )
+        # Telegram share URL needs URL-encoding; build safely
+        from urllib.parse import quote
+        share_url = "https://t.me/share/url?url=" + quote(link, safe="") + "&text=" + quote(share_text, safe="")
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="?? ?????????? ??????????", url=share_url)],
+            ]
+        )
+        await message.answer(
+            "?? <b>????????? ?????</b>\n\n"
+            "????????? ?? ????????? ? ???? ?????? ??????? ????:\n"
+            f"<code>{html.escape(link)}</code>\n\n"
+            f"?? ??? ?????????: <b>{count}</b>",
+            parse_mode="HTML",
+            reply_markup=kb,
+        )
+
     @dp.message(Command("alerts"))
     async def cmd_alerts(message: Message) -> None:
         user_id = str(message.from_user.id)
@@ -608,6 +677,112 @@ def register_handlers(
             "Дякуємо за відгук! Ми його обов'язково розглянемо 🙌",
             reply_markup=build_reply_kb(get_url()),
         )
+
+    @dp.inline_query()
+    async def inline_search(query: InlineQuery) -> None:
+        text = (query.query or "").strip()
+        me = await bot.get_me()
+        bot_username = (getattr(me, "username", None) or "").strip()
+        bot_link = f"https://t.me/{bot_username}" if bot_username else "https://t.me/"
+
+        if len(text) < 2:
+            await query.answer(
+                [
+                    InlineQueryResultArticle(
+                        id="hint",
+                        title="??????? ????? ??????",
+                        description="?????????: ??????, ????, ??????",
+                        input_message_content=InputTextMessageContent(
+                            message_text=(
+                                "?? ???????? @"
+                                + (bot_username or "bot")
+                                + " ? ????? ??????, ??? ?????? ?? ???????."
+                            )
+                        ),
+                    )
+                ],
+                cache_time=30,
+                is_personal=True,
+            )
+            return
+
+        try:
+            found, _errors = await asyncio.wait_for(
+                asyncio.to_thread(find_products, text, list(STORES), 5, None),
+                timeout=7,
+            )
+        except Exception:
+            found = []
+
+        results: list[InlineQueryResultArticle] = []
+        for index, product in enumerate(found[:10], start=1):
+            p = product.to_dict()
+            name = str(p.get("name") or "?????")
+            store = str(p.get("store") or "")
+            price = float(p.get("price") or 0)
+            unit = str(p.get("unit_label") or "")
+            old_price = p.get("old_price")
+            url = str(p.get("url") or bot_link)
+            image = str(p.get("image") or "")
+
+            title = f"{name} ? {price:.2f} ???"
+            desc_parts = [store]
+            if unit:
+                desc_parts.append(f"{price:.2f} ???/{unit}" if False else unit)
+            if old_price:
+                desc_parts.append(f"???? {float(old_price):.2f} ???")
+            description = " ? ".join(part for part in desc_parts if part)
+
+            lines = [
+                f"?? <b>{html.escape(name)}</b>",
+                f"?? {html.escape(store)}",
+                f"?? <b>{price:.2f} ???</b>",
+            ]
+            if old_price:
+                try:
+                    lines.append(f"????: {float(old_price):.2f} ???")
+                except (TypeError, ValueError):
+                    pass
+            if unit:
+                lines.append(f"???? ?? ???????: {html.escape(str(unit))}")
+            lines.append("")
+            lines.append(f"<a href=\"{html.escape(url, quote=True)}\">???????? ?????</a>")
+            if bot_username:
+                lines.append(
+                    f"<a href=\"https://t.me/{html.escape(bot_username)}?start=app\">???????? ????</a>"
+                )
+
+            article = dict(
+                id=f"p{index}_{hash((store, url, name)) & 0xFFFFFF}",
+                title=title,
+                description=description[:120],
+                input_message_content=InputTextMessageContent(
+                    message_text="\n".join(lines),
+                    parse_mode="HTML",
+                    disable_web_page_preview=False,
+                ),
+            )
+            if image:
+                article["thumbnail_url"] = image
+            results.append(InlineQueryResultArticle(**article))
+
+        if not results:
+            results.append(
+                InlineQueryResultArticle(
+                    id="empty",
+                    title="?????? ?? ????????",
+                    description=f"????????? ????? ?????: {text}",
+                    input_message_content=InputTextMessageContent(
+                        message_text=(
+                            f"?? ?? ??????? ?????? ?????? ?{html.escape(text)}?. "
+                            f"????????? ???????? ????: {bot_link}"
+                        ),
+                        parse_mode="HTML",
+                    ),
+                )
+            )
+
+        await query.answer(results, cache_time=45, is_personal=True)
 
     @dp.message(F.text)
     async def fallback_text(message: Message, state: FSMContext) -> None:
