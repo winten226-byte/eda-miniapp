@@ -252,10 +252,11 @@ def register_handlers(
     @dp.message(CommandStart())
     async def cmd_start(message: Message, state: FSMContext) -> None:
         url = get_url()
+        uid = str(message.from_user.id) if message.from_user else ""
         await state.clear()
         stats.touch(message.from_user, "start")
 
-        # ?????????? ?????????: /start ref_<id>
+        # Реферальне посилання: /start ref_<id>
         raw = (message.text or "").strip()
         parts = raw.split(maxsplit=1)
         payload = parts[1].strip() if len(parts) > 1 else ""
@@ -272,8 +273,11 @@ def register_handlers(
                     try:
                         await bot.send_message(
                             int(referrer_id),
-                            f"?? ?? ????? ?????????? ?????????? ????? ??????????!\n"
-                            f"?????? ?????????: <b>{stats.referral_count(referrer_id)}</b>",
+                            _lt(
+                                referrer_id,
+                                "referral_joined",
+                                count=stats.referral_count(referrer_id),
+                            ),
                             parse_mode="HTML",
                         )
                     except Exception:
@@ -281,15 +285,13 @@ def register_handlers(
 
         # Реплай-клавіатуру показуємо окремим повідомленням — вона з'явиться завжди.
         await message.answer(
-            "Користуйтеся кнопками нижче 👇",
+            _lt(uid, "start_reply"),
             reply_markup=build_reply_kb(url),
         )
 
         if not url:
             await message.answer(
-                "HTTPS-посилання для Mini App поки не знайдено.\n"
-                "Запустіть <code>python tunnel.py</code> або надішліть:\n"
-                "<code>/seturl https://ваш-домен.lhr.life</code>",
+                _lt(uid, "start_no_url"),
                 parse_mode="HTML",
             )
             return
@@ -301,15 +303,15 @@ def register_handlers(
             if photo:
                 await message.answer_photo(
                     photo=photo,  # type: ignore[arg-type]
-                    caption=START_CAPTION,
+                    caption=_lt(uid, "start_caption"),
                     reply_markup=build_inline_kb(url),
                 )
             else:
-                await message.answer(START_CAPTION, reply_markup=build_inline_kb(url))
+                await message.answer(_lt(uid, "start_caption"), reply_markup=build_inline_kb(url))
         except Exception as exc:  # noqa: BLE001 — кнопки мають залишитися без фото
             print(f"[start] Не вдалося надіслати фото: {exc}", flush=True)
             await message.answer(
-                START_CAPTION + "\n\n(фото тимчасово недоступне)",
+                _lt(uid, "start_caption") + "\n\n(фото тимчасово недоступне)",
                 reply_markup=build_inline_kb(url),
             )
 
@@ -317,20 +319,24 @@ def register_handlers(
     @dp.message(F.text == "ℹ️ Інформація")
     async def cmd_info(message: Message) -> None:
         stats.touch(message.from_user, "info")
-        await message.answer(INFO_TEXT, reply_markup=build_reply_kb(get_url()))
+        await message.answer(
+            _lt(message.from_user.id, "info_text"),
+            reply_markup=build_reply_kb(get_url()),
+        )
 
     @dp.message(Command("app"))
     @dp.message(F.text == "🚀 Відкрити")
     async def cmd_app(message: Message) -> None:
+        uid = str(message.from_user.id)
         url = get_url()
         if not url:
             await message.answer(
-                "Посилання ще не задано. Використовуйте /seturl <https://...>",
+                _lt(uid, "app_no_url"),
                 reply_markup=build_reply_kb(),
             )
             return
         stats.touch(message.from_user, "app")
-        await message.answer("Запускайте Mini App:", reply_markup=build_inline_kb(url))
+        await message.answer(_lt(uid, "app_launch"), reply_markup=build_inline_kb(url))
 
     @dp.message(F.location)
     async def cmd_location(message: Message) -> None:
@@ -465,6 +471,173 @@ def register_handlers(
             reply_markup=build_reply_kb(get_url()),
         )
 
+    LANG_NAMES = {"uk": "Українська", "ru": "Русский", "en": "English"}
+    LANG_TEXTS = {
+        "uk": {
+            "choose": "🌐 Оберіть мову бота:",
+            "saved": "✅ Мову збережено: <b>{name}</b>",
+            "start_caption": "🛒 Знаходьте найвигідніші продукти у Сільпо, АТБ, Варус, Новус, Траш і Велмарт.\n\nНатисни «Відкрити», щоб запустити Mini App 👇",
+            "start_reply": "Користуйтеся кнопками нижче 👇",
+            "start_no_url": "HTTPS-посилання для Mini App поки не знайдено.\nЗапустіть <code>python tunnel.py</code> або надішліть:\n<code>/seturl https://ваш-домен.lhr.life</code>",
+            "info_text": "ℹ️ Інформація\n\nБот порівнює ціни в українських супермаркетах.\nНатисніть «📍 Шукати біля мене» у Mini App — тоді для Сільпо візьмемо асортимент трьох найближчих відділень, а для АТБ, Варуса й Новуса — ціни й наявність у найближчому магазині.\n\nУ Mini App чотири вкладки знизу:\n🔍 Пошук — пошук товару за назвою;\n🏷️ Акції — товари зі знижкою, з вибором категорії і магазинів;\n⭐ Обране — товари, за якими стежить бот; натисніть ♡ на картці, щоб додати товар і налаштувати сповіщення про зниження ціни;\n💬 Відгук — надішліть ідею або повідомте про несправність.\n\nЄ сортування за ціною, ціною за кг/л та розміром знижки.\nБейдж «знижка онлайн» означає ціну з каталогу: офлайн-акції у магазині можуть відрізнятися.",
+            "app_no_url": "Посилання ще не задано. Використовуйте /seturl <https://...>",
+            "app_launch": "Запускайте Mini App:",
+            "feedback_prompt": "💬 Напишіть ідею або повідомте про несправність.\nПросто надішліть текст — він потрапить адміністратору.",
+            "feedback_prompt_short": "💬 Напишіть ідею або повідомте про несправність.",
+            "feedback_cancel": "Скасовано.",
+            "feedback_thanks": "Дякуємо! Ваш відгук збережено і надіслано адміністратору 🙌",
+            "feedback_too_short": "Напишіть трохи більше тексту, будь ласка.",
+            "feedback_short_try": "Відгук занадто короткий — спробуйте ще раз.",
+            "feedback_thanks_webapp": "Дякуємо за відгук! Ми його обов'язково розглянемо 🙌",
+            "invite_title": "🤝 <b>Запросіть друга</b>",
+            "invite_body": "Надішліть це посилання — друг одразу відкриє бота:",
+            "invite_count": "Ви вже запросили: <b>{count}</b>",
+            "invite_error": "Не вдалося створити посилання. Спробуйте пізніше.",
+            "share_btn": "📤 Поділитися посиланням",
+            "share_text": "🛒 Дивись, який зручний бот: порівнює ціни в Сільпо, АТБ, Варус, Новус, Траш і Велмарт. Показує, де дешевше купити продукти.",
+            "referral_joined": "🎉 За вашим посиланням приєднався новий користувач!\nВсього запрошень: <b>{count}</b>",
+            "inline_hint_title": "Введіть назву товару",
+            "inline_hint_desc": "Наприклад: молоко, яйця, банани",
+            "inline_hint_msg": "🛒 Напишіть @{bot} і назву товару, щоб знайти де дешевше.",
+            "inline_price": "{price:.2f} грн",
+            "inline_was": "Було: {price:.2f} грн",
+            "inline_unit": "Ціна за одиницю: {unit}",
+            "inline_open_product": "Відкрити товар",
+            "inline_open_bot": "Відкрити бота",
+            "inline_empty_title": "Нічого не знайдено",
+            "inline_empty_desc": "Спробуйте інший запит: {query}",
+            "inline_empty_msg": "🔎 Не вдалося швидко знайти «{query}». Спробуйте відкрити бота: {link}"
+        },
+        "ru": {
+            "choose": "🌐 Выберите язык бота:",
+            "saved": "✅ Язык сохранён: <b>{name}</b>",
+            "start_caption": "🛒 Находите самые выгодные продукты в Сильпо, АТБ, Варус, Новус, Траш и Велмарт.\n\nНажмите «Открыть», чтобы запустить Mini App 👇",
+            "start_reply": "Пользуйтесь кнопками ниже 👇",
+            "start_no_url": "HTTPS-ссылка для Mini App пока не найдена.\nЗапустите <code>python tunnel.py</code> или отправьте:\n<code>/seturl https://ваш-домен.lhr.life</code>",
+            "info_text": "ℹ️ Информация\n\nБот сравнивает цены в украинских супермаркетах.\nНажмите «📍 Искать рядом со мной» в Mini App — тогда для Сильпо возьмём ассортимент трёх ближайших отделений, а для АТБ, Варуса и Новуса — цены и наличие в ближайшем магазине.\n\nВ Mini App четыре вкладки снизу:\n🔍 Поиск — поиск товара по названию;\n🏷️ Акции — товары со скидкой, с выбором категории и магазинов;\n⭐ Избранное — товары, за которыми следит бот; нажмите ♡ на карточке, чтобы добавить товар и настроить уведомления о снижении цены;\n💬 Отзыв — отправьте идею или сообщите о неисправности.\n\nЕсть сортировка по цене, цене за кг/л и размеру скидки.\nБейдж «скидка онлайн» означает цену из каталога: офлайн-акции в магазине могут отличаться.",
+            "app_no_url": "Ссылка ещё не задана. Используйте /seturl <https://...>",
+            "app_launch": "Запускайте Mini App:",
+            "feedback_prompt": "💬 Напишите идею или сообщите о неисправности.\nПросто отправьте текст — он попадёт администратору.",
+            "feedback_prompt_short": "💬 Напишите идею или сообщите о неисправности.",
+            "feedback_cancel": "Отменено.",
+            "feedback_thanks": "Спасибо! Ваш отзыв сохранён и отправлен администратору 🙌",
+            "feedback_too_short": "Напишите немного больше текста, пожалуйста.",
+            "feedback_short_try": "Отзыв слишком короткий — попробуйте ещё раз.",
+            "feedback_thanks_webapp": "Спасибо за отзыв! Мы его обязательно рассмотрим 🙌",
+            "invite_title": "🤝 <b>Пригласите друга</b>",
+            "invite_body": "Отправьте эту ссылку — друг сразу откроет бота:",
+            "invite_count": "Вы уже пригласили: <b>{count}</b>",
+            "invite_error": "Не удалось создать ссылку. Попробуйте позже.",
+            "share_btn": "📤 Поделиться ссылкой",
+            "share_text": "🛒 Смотри, какой удобный бот: сравнивает цены в Сильпо, АТБ, Варус, Новус, Траш и Велмарт. Показывает, где дешевле купить продукты.",
+            "referral_joined": "🎉 По вашей ссылке присоединился новый пользователь!\nВсего приглашений: <b>{count}</b>",
+            "inline_hint_title": "Введите название товара",
+            "inline_hint_desc": "Например: молоко, яйца, бананы",
+            "inline_hint_msg": "🛒 Напишите @{bot} и название товара, чтобы найти, где дешевле.",
+            "inline_price": "{price:.2f} грн",
+            "inline_was": "Было: {price:.2f} грн",
+            "inline_unit": "Цена за единицу: {unit}",
+            "inline_open_product": "Открыть товар",
+            "inline_open_bot": "Открыть бота",
+            "inline_empty_title": "Ничего не найдено",
+            "inline_empty_desc": "Попробуйте другой запрос: {query}",
+            "inline_empty_msg": "🔎 Не удалось быстро найти «{query}». Попробуйте открыть бота: {link}"
+        },
+        "en": {
+            "choose": "🌐 Choose bot language:",
+            "saved": "✅ Language saved: <b>{name}</b>",
+            "start_caption": "🛒 Find the best-value groceries at Silpo, ATB, Varus, Novus, Thrash and Velmart.\n\nTap “Open” to launch the Mini App 👇",
+            "start_reply": "Use the buttons below 👇",
+            "start_no_url": "No HTTPS link for the Mini App yet.\nRun <code>python tunnel.py</code> or send:\n<code>/seturl https://your-domain.lhr.life</code>",
+            "info_text": "ℹ️ Information\n\nThe bot compares prices in Ukrainian supermarkets.\nTap “📍 Search near me” in the Mini App — Silpo will use the three nearest branches, while ATB, Varus and Novus will use the nearest store.\n\nThe Mini App has four tabs at the bottom:\n🔍 Search — find a product by name;\n🏷️ Deals — discounted items with category and store filters;\n⭐ Favorites — products the bot tracks; tap ♡ on a card to add a product and set a price-drop alert;\n💬 Feedback — send an idea or report a bug.\n\nYou can sort by price, price per kg/l and discount size.\nThe “online discount” badge means the online catalog price: in-store promos may differ.",
+            "app_no_url": "The link is not set yet. Use /seturl <https://...>",
+            "app_launch": "Launching the Mini App:",
+            "feedback_prompt": "💬 Write an idea or report a bug.\nJust send the text — it will reach the administrator.",
+            "feedback_prompt_short": "💬 Write an idea or report a bug.",
+            "feedback_cancel": "Cancelled.",
+            "feedback_thanks": "Thank you! Your feedback has been saved and sent to the administrator 🙌",
+            "feedback_too_short": "Please write a little more text.",
+            "feedback_short_try": "The feedback is too short — please try again.",
+            "feedback_thanks_webapp": "Thank you for your feedback! We will review it 🙌",
+            "invite_title": "🤝 <b>Invite a friend</b>",
+            "invite_body": "Send this link — your friend will open the bot right away:",
+            "invite_count": "You have invited: <b>{count}</b>",
+            "invite_error": "Could not create the link. Please try again later.",
+            "share_btn": "📤 Share link",
+            "share_text": "🛒 Check out this handy bot: it compares prices in Silpo, ATB, Varus, Novus, Thrash and Velmart. It shows where groceries are cheaper.",
+            "referral_joined": "🎉 A new user joined via your link!\nTotal invites: <b>{count}</b>",
+            "inline_hint_title": "Enter a product name",
+            "inline_hint_desc": "For example: milk, eggs, bananas",
+            "inline_hint_msg": "🛒 Type @{bot} and a product name to find where it is cheaper.",
+            "inline_price": "{price:.2f} UAH",
+            "inline_was": "Was: {price:.2f} UAH",
+            "inline_unit": "Price per unit: {unit}",
+            "inline_open_product": "Open product",
+            "inline_open_bot": "Open the bot",
+            "inline_empty_title": "Nothing found",
+            "inline_empty_desc": "Try another query: {query}",
+            "inline_empty_msg": "🔎 Could not find “{query}” quickly. Try opening the bot: {link}"
+        },
+    }
+
+    def _lang(user_id: str | int | None) -> str:
+        if not user_id:
+            return "uk"
+        return stats.get_user_settings(str(user_id)).get("language", "uk")
+
+    def _lt(user_id: str | int | None, key: str, **kwargs) -> str:
+        lang = _lang(user_id)
+        text = LANG_TEXTS.get(lang, LANG_TEXTS["uk"]).get(key) or LANG_TEXTS["uk"].get(key) or key
+        if kwargs:
+            try:
+                return text.format(**kwargs)
+            except Exception:
+                return text
+        return text
+
+    @dp.message(Command("language"))
+    @dp.message(Command("lang"))
+    async def cmd_language(message: Message) -> None:
+        uid = str(message.from_user.id)
+        stats.touch(message.from_user, "language")
+        current = _lang(uid)
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=("✅ " if current == "uk" else "") + "Українська",
+                        callback_data="lang:uk",
+                    ),
+                    InlineKeyboardButton(
+                        text=("✅ " if current == "ru" else "") + "Русский",
+                        callback_data="lang:ru",
+                    ),
+                ],
+                [
+                    InlineKeyboardButton(
+                        text=("✅ " if current == "en" else "") + "English",
+                        callback_data="lang:en",
+                    )
+                ],
+            ]
+        )
+        await message.answer(_lt(uid, "choose"), parse_mode="HTML", reply_markup=kb)
+
+    @dp.callback_query(F.data.startswith("lang:"))
+    async def cb_language(callback: CallbackQuery) -> None:
+        uid = str(callback.from_user.id)
+        lang = (callback.data or "").split(":", 1)[1].strip().lower()
+        if lang not in LANG_NAMES:
+            await callback.answer("Unsupported language", show_alert=True)
+            return
+        stats.set_user_settings(uid, language=lang)
+        await callback.answer(LANG_NAMES[lang])
+        if callback.message:
+            await callback.message.edit_text(
+                _lt(uid, "saved", name=LANG_NAMES[lang]),
+                parse_mode="HTML",
+            )
+
     @dp.message(Command("invite"))
     @dp.message(Command("share"))
     async def cmd_invite(message: Message) -> None:
@@ -474,35 +647,31 @@ def register_handlers(
         uid = str(message.from_user.id)
         if not username:
             await message.answer(
-                "?? ??????? ???????? ?????????. ????????? ???????.",
+                _lt(uid, "invite_error"),
                 reply_markup=build_reply_kb(get_url()),
             )
             return
         link = f"https://t.me/{username}?start=ref_{uid}"
         count = stats.referral_count(uid)
-        share_text = (
-            "?? ??????, ???? ??????? ???: ???????? ???? ? ??????, ???, ?????, "
-            "?????, ???? ? ???????. ???????, ?? ??????? ?????? ????????."
-        )
+        share_text = _lt(uid, "share_text")
+        from urllib.parse import quote
+
         share_url = (
             "https://t.me/share/url?url="
-            + html.escape(link, quote=True)
+            + quote(link, safe="")
             + "&text="
-            + html.escape(share_text, quote=True)
+            + quote(share_text, safe="")
         )
-        # Telegram share URL needs URL-encoding; build safely
-        from urllib.parse import quote
-        share_url = "https://t.me/share/url?url=" + quote(link, safe="") + "&text=" + quote(share_text, safe="")
         kb = InlineKeyboardMarkup(
             inline_keyboard=[
-                [InlineKeyboardButton(text="?? ?????????? ??????????", url=share_url)],
+                [InlineKeyboardButton(text=_lt(uid, "share_btn"), url=share_url)],
             ]
         )
         await message.answer(
-            "?? <b>????????? ?????</b>\n\n"
-            "????????? ?? ????????? ? ???? ?????? ??????? ????:\n"
+            f"{_lt(uid, 'invite_title')}\n\n"
+            f"{_lt(uid, 'invite_body')}\n"
             f"<code>{html.escape(link)}</code>\n\n"
-            f"?? ??? ?????????: <b>{count}</b>",
+            f"{_lt(uid, 'invite_count', count=count)}",
             parse_mode="HTML",
             reply_markup=kb,
         )
@@ -610,8 +779,7 @@ def register_handlers(
     async def feedback_start(message: Message, state: FSMContext) -> None:
         await state.set_state(Feedback.text)
         await message.answer(
-            "💬 Напишіть ідею або повідомте про несправність.\n"
-            "Просто надішліть текст — він потрапить адміністратору.",
+            _lt(message.from_user.id, "feedback_prompt"),
             reply_markup=build_cancel_kb(),
         )
 
@@ -621,7 +789,7 @@ def register_handlers(
         await state.set_state(Feedback.text)
         if callback.message:
             await callback.message.answer(
-                "💬 Напишіть ідею або повідомте про несправність.",
+                _lt(callback.from_user.id, "feedback_prompt_short"),
                 reply_markup=build_cancel_kb(),
             )
 
@@ -629,19 +797,22 @@ def register_handlers(
     @dp.message(F.text == "❌ Скасувати")
     async def cmd_cancel(message: Message, state: FSMContext) -> None:
         await state.clear()
-        await message.answer("Скасовано.", reply_markup=build_reply_kb(get_url()))
+        await message.answer(
+            _lt(message.from_user.id, "feedback_cancel"),
+            reply_markup=build_reply_kb(get_url()),
+        )
 
     @dp.message(Feedback.text)
     async def process_feedback(message: Message, state: FSMContext) -> None:
         text = (message.text or "").strip()
         if len(text) < 3:
-            await message.answer("Напишіть трохи більше тексту, будь ласка.")
+            await message.answer(_lt(message.from_user.id, "feedback_too_short"))
             return
         text = text[:2000]
         await save_feedback(message.from_user, "other", text, stats, bot)
         await state.clear()
         await message.answer(
-            "Дякуємо! Ваш відгук збережено і надіслано адміністратору 🙌",
+            _lt(message.from_user.id, "feedback_thanks"),
             reply_markup=build_reply_kb(get_url()),
         )
 
@@ -664,7 +835,7 @@ def register_handlers(
 
         text = str(payload.get("text") or "").strip()[:2000]
         if len(text) < 3:
-            await message.answer("Відгук занадто короткий — спробуйте ще раз.")
+            await message.answer(_lt(message.from_user.id, "feedback_short_try"))
             return
         category = str(payload.get("category") or "other")
         if category not in FEEDBACK_CATEGORIES:
@@ -674,13 +845,14 @@ def register_handlers(
         stats.touch(message.from_user, "webapp")
         await save_feedback(message.from_user, category, text, stats, bot)
         await message.answer(
-            "Дякуємо за відгук! Ми його обов'язково розглянемо 🙌",
+            _lt(message.from_user.id, "feedback_thanks_webapp"),
             reply_markup=build_reply_kb(get_url()),
         )
 
     @dp.inline_query()
     async def inline_search(query: InlineQuery) -> None:
         text = (query.query or "").strip()
+        uid = query.from_user.id
         me = await bot.get_me()
         bot_username = (getattr(me, "username", None) or "").strip()
         bot_link = f"https://t.me/{bot_username}" if bot_username else "https://t.me/"
@@ -690,13 +862,13 @@ def register_handlers(
                 [
                     InlineQueryResultArticle(
                         id="hint",
-                        title="??????? ????? ??????",
-                        description="?????????: ??????, ????, ??????",
+                        title=_lt(uid, "inline_hint_title"),
+                        description=_lt(uid, "inline_hint_desc"),
                         input_message_content=InputTextMessageContent(
-                            message_text=(
-                                "?? ???????? @"
-                                + (bot_username or "bot")
-                                + " ? ????? ??????, ??? ?????? ?? ???????."
+                            message_text=_lt(
+                                uid,
+                                "inline_hint_msg",
+                                bot=bot_username or "bot",
                             )
                         ),
                     )
@@ -717,7 +889,7 @@ def register_handlers(
         results: list[InlineQueryResultArticle] = []
         for index, product in enumerate(found[:10], start=1):
             p = product.to_dict()
-            name = str(p.get("name") or "?????")
+            name = str(p.get("name") or "")
             store = str(p.get("store") or "")
             price = float(p.get("price") or 0)
             unit = str(p.get("unit_label") or "")
@@ -725,31 +897,43 @@ def register_handlers(
             url = str(p.get("url") or bot_link)
             image = str(p.get("image") or "")
 
-            title = f"{name} ? {price:.2f} ???"
-            desc_parts = [store]
-            if unit:
-                desc_parts.append(f"{price:.2f} ???/{unit}" if False else unit)
+            price_label = _lt(uid, "inline_price", price=price)
+            title = f"{name} — {price_label}" if name else price_label
+            desc_parts = [store, unit] if store or unit else []
             if old_price:
-                desc_parts.append(f"???? {float(old_price):.2f} ???")
-            description = " ? ".join(part for part in desc_parts if part)
+                try:
+                    desc_parts.append(
+                        _lt(uid, "inline_was", price=float(old_price))
+                    )
+                except (TypeError, ValueError):
+                    pass
+            description = " · ".join(part for part in desc_parts if part)
 
             lines = [
-                f"?? <b>{html.escape(name)}</b>",
-                f"?? {html.escape(store)}",
-                f"?? <b>{price:.2f} ???</b>",
+                f"🛒 <b>{html.escape(name)}</b>",
+                f"🏪 {html.escape(store)}",
+                f"💰 <b>{html.escape(price_label)}</b>",
             ]
             if old_price:
                 try:
-                    lines.append(f"????: {float(old_price):.2f} ???")
+                    lines.append(
+                        _lt(uid, "inline_was", price=float(old_price))
+                    )
                 except (TypeError, ValueError):
                     pass
             if unit:
-                lines.append(f"???? ?? ???????: {html.escape(str(unit))}")
+                lines.append(
+                    _lt(uid, "inline_unit", unit=html.escape(unit))
+                )
             lines.append("")
-            lines.append(f"<a href=\"{html.escape(url, quote=True)}\">???????? ?????</a>")
+            lines.append(
+                f'<a href="{html.escape(url, quote=True)}">'
+                f'{_lt(uid, "inline_open_product")}</a>'
+            )
             if bot_username:
                 lines.append(
-                    f"<a href=\"https://t.me/{html.escape(bot_username)}?start=app\">???????? ????</a>"
+                    f'<a href="https://t.me/{html.escape(bot_username)}?start=app">'
+                    f'{_lt(uid, "inline_open_bot")}</a>'
                 )
 
             article = dict(
@@ -770,12 +954,14 @@ def register_handlers(
             results.append(
                 InlineQueryResultArticle(
                     id="empty",
-                    title="?????? ?? ????????",
-                    description=f"????????? ????? ?????: {text}",
+                    title=_lt(uid, "inline_empty_title"),
+                    description=_lt(uid, "inline_empty_desc", query=text),
                     input_message_content=InputTextMessageContent(
-                        message_text=(
-                            f"?? ?? ??????? ?????? ?????? ?{html.escape(text)}?. "
-                            f"????????? ???????? ????: {bot_link}"
+                        message_text=_lt(
+                            uid,
+                            "inline_empty_msg",
+                            query=html.escape(text),
+                            link=bot_link,
                         ),
                         parse_mode="HTML",
                     ),

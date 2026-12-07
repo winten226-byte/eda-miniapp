@@ -247,3 +247,23 @@ class StatsStore:
         except Exception as exc:  # noqa: BLE001
             self._disable_db(exc)
             return 0
+
+    def get_user_settings(self, user_id: str) -> dict:
+        db = self._get_db()
+        if db is None:
+            return {"user_id": str(user_id or ""), "language": "uk", "preferred_stores": [], "preferred_category": "dairy", "alerts_enabled": True}
+        try:
+            return db.get_user_settings(user_id)
+        except Exception as exc:  # noqa: BLE001
+            self._disable_db(exc)
+            return {"user_id": str(user_id or ""), "language": "uk", "preferred_stores": [], "preferred_category": "dairy", "alerts_enabled": True}
+
+    def set_user_settings(self, user_id: str, **kwargs) -> dict:
+        db = self._get_db()
+        if db is None:
+            return {"user_id": str(user_id or ""), "language": "uk", "preferred_stores": [], "preferred_category": "dairy", "alerts_enabled": True}
+        try:
+            return db.set_user_settings(user_id, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            self._disable_db(exc)
+            return {"user_id": str(user_id or ""), "language": kwargs.get("language", "uk"), "preferred_stores": kwargs.get("preferred_stores", []), "preferred_category": kwargs.get("preferred_category", "dairy"), "alerts_enabled": True}

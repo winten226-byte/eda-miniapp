@@ -833,7 +833,7 @@ def render_page(
         {sale_select}
         {sort_select}
         <input type="hidden" name="limit" value="{limit}">
-        <button class="submit" id="submit-btn" type="submit">Знайти</button>
+        <button class="submit" id="submit-btn" type="submit" data-i18n="search_btn">Знайти</button>
       </div>
       <div class="suggest" id="search-suggest" hidden></div>
       <div class="chips">{store_checks}</div>
@@ -849,7 +849,7 @@ def render_page(
         {category_select}
         {sort_select}
         <input type="hidden" name="limit" value="{limit}">
-        <button class="submit" id="sales-btn" type="submit">Показати акції</button>
+        <button class="submit" id="sales-btn" type="submit" data-i18n="sales_btn">Показати акції</button>
       </div>
       <div class="chips">{store_checks}</div>
     </form>
@@ -859,7 +859,7 @@ def render_page(
     <form class="search feedback" id="feedback-form">
       <div class="line">
         {feedback_category_select}
-        <button class="submit" id="feedback-btn" type="submit">Надіслати</button>
+        <button class="submit" id="feedback-btn" type="submit" data-i18n="feedback_btn">Надіслати</button>
       </div>
       <textarea id="feedback-text" name="text" rows="4" maxlength="2000"
                 placeholder="Напишіть ідею або опишіть, що працює неправильно...">{esc(feedback_prefill)}</textarea>
@@ -947,19 +947,19 @@ def render_page(
     <nav class="tabs" aria-label="Розділи">
       <a class="tab {'active' if active_tab == 'search' else ''}" data-tab-link="search"
          href="{esc(tab_url('search'))}">
-        <span class="tab-ico">🔍</span><span>Пошук</span>
+        <span class="tab-ico">🔍</span><span data-i18n="tab_search">Пошук</span>
       </a>
       <a class="tab {'active' if active_tab == 'sales' else ''}" data-tab-link="sales"
          href="{esc(tab_url('sales'))}">
-        <span class="tab-ico">🏷️</span><span>Акції</span>
+        <span class="tab-ico">🏷️</span><span data-i18n="tab_sales">Акції</span>
       </a>
       <a class="tab {'active' if active_tab == 'favorites' else ''}" data-tab-link="favorites"
          href="{esc(tab_url('favorites'))}">
-        <span class="tab-ico">⭐</span><span>Обране</span>
+        <span class="tab-ico">⭐</span><span data-i18n="tab_favorites">Обране</span>
       </a>
       <a class="tab {'active' if active_tab == 'feedback' else ''}" data-tab-link="feedback"
          href="{esc(tab_url('feedback'))}">
-        <span class="tab-ico">💬</span><span>Відгук</span>
+        <span class="tab-ico">💬</span><span data-i18n="tab_feedback">Відгук</span>
       </a>
     </nav>
     """
@@ -1015,6 +1015,7 @@ def render_page(
   .shell {{ max-width: 1180px; margin: 0 auto; padding: 0 18px; }}
   header {{ padding: 18px 0 10px; }}
   .head-row {{ display: flex; align-items: center; justify-content: space-between; gap: 12px; }}
+  .head-actions {{ display: flex; align-items: center; gap: 8px; }}
   .brand {{ display: flex; align-items: center; gap: 12px; }}
   .logo {{
     width: 42px; height: 42px; border-radius: 14px; display: grid; place-items: center;
@@ -1420,13 +1421,16 @@ def render_page(
           <p class="sub">Сільпо · АТБ · Варус · Новус · Траш · Велмарт</p>
         </div>
       </div>
-      <button class="theme" id="theme" type="button" title="Змінити тему">☀️</button>
+      <div class="head-actions">
+        <button class="theme" id="lang-btn" type="button" title="Мова / Language">🌐</button>
+        <button class="theme" id="theme" type="button" title="Змінити тему">☀️</button>
+      </div>
     </div>
 
     {active_form}
   </header>
 
-  <div class="tip">{tip_text}</div>
+  <div class="tip" id="tip-text" data-i18n-html="tip">{tip_text}</div>
 
   {location_banner_html}
   <div id="summary">{summary}</div>
@@ -1444,6 +1448,20 @@ def render_page(
       <button class="sheet-close" id="sheet-close" type="button" aria-label="Закрити">✕</button>
     </div>
     <div class="sheet-list" id="sheet-list" role="listbox"></div>
+  </div>
+</div>
+
+<div class="sheet-backdrop" id="lang-backdrop" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="lang-title">
+    <div class="sheet-head">
+      <span class="sheet-title" id="lang-title">Мова / Language</span>
+      <button class="sheet-close" id="lang-close" type="button" aria-label="Закрити">✕</button>
+    </div>
+    <div class="sheet-list" id="lang-list" role="listbox">
+      <button type="button" class="sheet-option" data-lang="uk"><span>🇺🇦 Українська</span><span class="sheet-tick">✓</span></button>
+      <button type="button" class="sheet-option" data-lang="ru"><span>🇷🇺 Русский</span><span class="sheet-tick">✓</span></button>
+      <button type="button" class="sheet-option" data-lang="en"><span>🇬🇧 English</span><span class="sheet-tick">✓</span></button>
+    </div>
   </div>
 </div>
 
@@ -1539,6 +1557,172 @@ def render_page(
   }});
 
   // --- Красивий вибір сортування / типу / категорії ---
+  // --- Мова інтерфейсу ---
+  // --- Мова інтерфейсу ---
+  var I18N = {{
+    uk: {{
+      tab_search: 'Пошук', tab_sales: 'Акції', tab_favorites: 'Обране', tab_feedback: 'Відгук',
+      search_btn: 'Знайти', sales_btn: 'Показати акції', feedback_btn: 'Надіслати',
+      search_placeholder: 'Наприклад: молоко, огірок, банани',
+      feedback_placeholder: 'Напишіть ідею або опишіть, що працює неправильно...',
+      searching: 'Шукаємо...', loading: 'Завантажуємо…',
+      show_more: 'Показати ще',
+      nothing_found: 'Нічого не знайшлося',
+      nothing_found_hint: 'Спробуйте інший запит або виберіть більше магазинів.',
+      no_sales: 'Акцій не знайдено',
+      no_sales_hint: 'Спробуйте іншу категорію або виберіть більше магазинів.',
+      suggest_product: 'Запропонувати товар',
+      recent: 'Нещодавні', popular: 'Популярні',
+      tip_search: '<b>Як читати:</b> «на вагу» — ціна за 1 кг, «упакований» — фасований товар. «Знижка онлайн» — ціна з сайту/застосунку, не з полиці. Типове сортування — ціна за кг/л.',
+      tip_sales: '<b>Акції:</b> показано товари зі знижкою у вибраних магазинах. Бейдж «знижка онлайн» означає ціну з онлайн-каталогу — офлайн-акція в самому магазині може бути іншою.',
+      tip_favorites: '<b>Обране:</b> натисніть ♡ на картці товару, щоб стежити за ціною. Бот повідомить, коли ціна знизиться. 🔔 на картці в обраному змінює умову сповіщення.',
+      tip_feedback: '<b>Маєте пропозицію?</b> Розкажіть про ідею або повідомте про помилку — ми обов\\'язково розглянемо ваш відгук.',
+      lang_title: 'Мова / Language'
+    }},
+    ru: {{
+      tab_search: 'Поиск', tab_sales: 'Акции', tab_favorites: 'Избранное', tab_feedback: 'Отзыв',
+      search_btn: 'Найти', sales_btn: 'Показать акции', feedback_btn: 'Отправить',
+      search_placeholder: 'Например: молоко, огурец, бананы',
+      feedback_placeholder: 'Напишите идею или опишите, что работает неправильно...',
+      searching: 'Ищем...', loading: 'Загружаем…',
+      show_more: 'Показать ещё',
+      nothing_found: 'Ничего не найдено',
+      nothing_found_hint: 'Попробуйте другой запрос или выберите больше магазинов.',
+      no_sales: 'Акции не найдены',
+      no_sales_hint: 'Попробуйте другую категорию или выберите больше магазинов.',
+      suggest_product: 'Предложить товар',
+      recent: 'Недавние', popular: 'Популярные',
+      tip_search: '<b>Как читать:</b> «на вес» — цена за 1 кг, «упакованный» — фасованный товар. «Скидка онлайн» — цена с сайта/приложения, не с полки. Обычная сортировка — цена за кг/л.',
+      tip_sales: '<b>Акции:</b> показаны товары со скидкой в выбранных магазинах. Бейдж «скидка онлайн» означает цену из онлайн-каталога — офлайн-акция в самом магазине может отличаться.',
+      tip_favorites: '<b>Избранное:</b> нажмите ♡ на карточке товара, чтобы следить за ценой. Бот сообщит, когда цена снизится. 🔔 на карточке в избранном меняет условие уведомления.',
+      tip_feedback: '<b>Есть предложение?</b> Расскажите об идее или сообщите об ошибке — мы обязательно рассмотрим ваш отзыв.',
+      lang_title: 'Язык / Language'
+    }},
+    en: {{
+      tab_search: 'Search', tab_sales: 'Deals', tab_favorites: 'Favorites', tab_feedback: 'Feedback',
+      search_btn: 'Search', sales_btn: 'Show deals', feedback_btn: 'Send',
+      search_placeholder: 'For example: milk, cucumber, bananas',
+      feedback_placeholder: 'Write an idea or describe what is not working...',
+      searching: 'Searching...', loading: 'Loading…',
+      show_more: 'Show more',
+      nothing_found: 'Nothing found',
+      nothing_found_hint: 'Try another query or select more stores.',
+      no_sales: 'No deals found',
+      no_sales_hint: 'Try another category or select more stores.',
+      suggest_product: 'Suggest a product',
+      recent: 'Recent', popular: 'Popular',
+      tip_search: '<b>How to read:</b> “by weight” — price per 1 kg, “packaged” — pre-packed item. “Online discount” — website/app price, not shelf price. Default sort — price per kg/l.',
+      tip_sales: '<b>Deals:</b> discounted items in selected stores. The “online discount” badge means the online catalog price — in-store promo may differ.',
+      tip_favorites: '<b>Favorites:</b> tap ♡ on a product card to track its price. The bot will notify you when the price drops. 🔔 changes the alert condition.',
+      tip_feedback: '<b>Have a suggestion?</b> Share an idea or report a bug — we will review your feedback.',
+      lang_title: 'Language / Мова'
+    }}
+  }};
+
+  function currentLang() {{
+    var saved = (localStorage.getItem('gde-lang') || '').toLowerCase();
+    if (I18N[saved]) return saved;
+    var nav = String((navigator.language || '')).toLowerCase();
+    if (nav.indexOf('ru') === 0) return 'ru';
+    if (nav.indexOf('en') === 0) return 'en';
+    return 'uk';
+  }}
+
+  function t(key) {{
+    var lang = currentLang();
+    return (I18N[lang] && I18N[lang][key]) || (I18N.uk[key]) || key;
+  }}
+
+  function applyLang(lang) {{
+    if (!I18N[lang]) lang = 'uk';
+    try {{ localStorage.setItem('gde-lang', lang); }} catch (err) {{}}
+    document.documentElement.lang = lang;
+    document.querySelectorAll('[data-i18n]').forEach(function (el) {{
+      var key = el.getAttribute('data-i18n');
+      if (I18N[lang][key]) el.textContent = I18N[lang][key];
+    }});
+    var tip = document.getElementById('tip-text');
+    if (tip) {{
+      var tipKey = 'tip_search';
+      if (ACTIVE_TAB === 'sales') tipKey = 'tip_sales';
+      if (ACTIVE_TAB === 'favorites') tipKey = 'tip_favorites';
+      if (ACTIVE_TAB === 'feedback') tipKey = 'tip_feedback';
+      tip.innerHTML = I18N[lang][tipKey] || I18N.uk[tipKey] || tip.innerHTML;
+    }}
+    var searchInput = document.getElementById('search-input');
+    if (searchInput) searchInput.placeholder = I18N[lang].search_placeholder;
+    var feedbackText = document.getElementById('feedback-text');
+    if (feedbackText) feedbackText.placeholder = I18N[lang].feedback_placeholder;
+    var langTitle = document.getElementById('lang-title');
+    if (langTitle) langTitle.textContent = I18N[lang].lang_title;
+    var langBackdrop = document.getElementById('lang-backdrop');
+    if (langBackdrop) {{
+      langBackdrop.querySelectorAll('[data-lang]').forEach(function (btn) {{
+        var on = btn.getAttribute('data-lang') === lang;
+        btn.classList.toggle('is-active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      }});
+    }}
+  }}
+
+  var langBtn = document.getElementById('lang-btn');
+  var langBackdrop = document.getElementById('lang-backdrop');
+  var langClose = document.getElementById('lang-close');
+  function closeLangSheet() {{
+    if (!langBackdrop) return;
+    langBackdrop.hidden = true;
+    document.body.classList.remove('sheet-open');
+  }}
+  function openLangSheet() {{
+    if (!langBackdrop) return;
+    applyLang(currentLang());
+    langBackdrop.hidden = false;
+    document.body.classList.add('sheet-open');
+  }}
+  if (langBtn) langBtn.addEventListener('click', openLangSheet);
+  if (langClose) langClose.addEventListener('click', closeLangSheet);
+  if (langBackdrop) {{
+    langBackdrop.addEventListener('click', function (e) {{
+      if (e.target === langBackdrop) closeLangSheet();
+    }});
+    langBackdrop.querySelectorAll('[data-lang]').forEach(function (btn) {{
+      btn.addEventListener('click', function () {{
+        var lang = btn.getAttribute('data-lang') || 'uk';
+        applyLang(lang);
+        closeLangSheet();
+        var init = initData();
+        if (init) {{
+          fetch('/api/settings', {{
+            method: 'POST',
+            headers: {{ 'Content-Type': 'application/json', 'X-Telegram-Init-Data': init }},
+            body: JSON.stringify({{ language: lang }})
+          }}).catch(function () {{}});
+        }}
+      }});
+    }});
+  }}
+  applyLang(currentLang());
+
+  // Мова, збережена в боті/налаштуваннях, має пріоритет після відкриття Mini App.
+  (function syncLangFromServer() {{
+    var init = initData();
+    if (!init) return;
+    fetch('/api/settings', {{
+      headers: {{ 'X-Telegram-Init-Data': init }}
+    }})
+      .then(function (response) {{
+        return response.ok ? response.json() : null;
+      }})
+      .then(function (data) {{
+        if (!data || !data.settings) return;
+        var serverLang = String(data.settings.language || '').toLowerCase();
+        if (I18N[serverLang] && serverLang !== currentLang()) {{
+          applyLang(serverLang);
+        }}
+      }})
+      .catch(function () {{}});
+  }})();
+
   var backdrop = document.getElementById('sheet-backdrop');
   var sheetTitle = document.getElementById('sheet-title');
   var sheetList = document.getElementById('sheet-list');
@@ -1731,14 +1915,14 @@ def render_page(
     all.forEach(function (card, i) {{ card.hidden = i >= shown; }});
     if (more) {{
       more.hidden = all.length <= shown;
-      more.textContent = 'Показати ще (' + Math.max(0, all.length - shown) + ')';
+      more.textContent = t('show_more') + ' (' + Math.max(0, all.length - shown) + ')';
       more.onclick = function () {{
         shown += PAGE_SIZE;
         all.forEach(function (card, i) {{ card.hidden = i >= shown; }});
         if (shown >= all.length) {{
           more.hidden = true;
         }} else {{
-          more.textContent = 'Показати ще (' + (all.length - shown) + ')';
+          more.textContent = t('show_more') + ' (' + (all.length - shown) + ')';
         }}
       }};
     }}
@@ -1851,7 +2035,7 @@ def render_page(
     var summary = document.getElementById('summary');
     var errors = document.getElementById('errors');
     var moreWrap = document.getElementById('more-wrap');
-    if (summary) summary.innerHTML = '<div class="summary">Шукаємо найкращі ціни…</div>';
+    if (summary) summary.innerHTML = '<div class="summary">' + t('searching') + '</div>';
     if (errors) errors.innerHTML = '';
     if (moreWrap) moreWrap.innerHTML = '';
     if (grid) grid.innerHTML = skeletonCards();
@@ -1860,7 +2044,7 @@ def render_page(
     var oldText = button ? button.textContent : '';
     if (button) {{
       button.disabled = true;
-      button.textContent = 'Шукаємо...';
+      button.textContent = t('searching');
     }}
 
     var requestId = ++liveRequest;
@@ -1885,7 +2069,7 @@ def render_page(
       .finally(function () {{
         if (button) {{
           button.disabled = false;
-          button.textContent = oldText || (isSearch ? 'Знайти' : 'Показати акції');
+          button.textContent = oldText || (isSearch ? t('search_btn') : t('sales_btn'));
         }}
       }});
   }}
@@ -1935,13 +2119,13 @@ def render_page(
     }}).slice(0, 6);
     var html = '';
     if (recent.length) {{
-      html += '<div class="suggest-label">Нещодавні</div>';
+      html += '<div class="suggest-label">' + t('recent') + '</div>';
       recent.slice(0, 4).forEach(function (item) {{
         html += '<button type="button" class="suggest-chip" data-suggest="' + escapeHtml(item) + '">' + escapeHtml(item) + '</button>';
       }});
     }}
     if (popular.length) {{
-      html += '<div class="suggest-label">Популярні</div>';
+      html += '<div class="suggest-label">' + t('popular') + '</div>';
       popular.slice(0, 6).forEach(function (item) {{
         html += '<button type="button" class="suggest-chip" data-suggest="' + escapeHtml(item) + '">' + escapeHtml(item) + '</button>';
       }});
@@ -2487,7 +2671,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
-        if parsed.path not in ("/api/feedback", "/api/session", "/api/favorites"):
+        if parsed.path not in (
+            "/api/feedback",
+            "/api/session",
+            "/api/favorites",
+            "/api/settings",
+        ):
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
 
@@ -2521,6 +2710,51 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 },
             )
+            return
+
+        if parsed.path == "/api/settings":
+            if not identity:
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return
+            user_id = identity["user_id"]
+            updates: dict[str, object] = {}
+
+            if "language" in payload:
+                language = str(payload.get("language") or "").strip().lower()
+                if language not in ("uk", "ru", "en"):
+                    self._send_json(400, {"ok": False, "error": "bad_language"})
+                    return
+                updates["language"] = language
+
+            if "preferred_stores" in payload:
+                raw_stores_value = payload.get("preferred_stores")
+                if not isinstance(raw_stores_value, list):
+                    self._send_json(400, {"ok": False, "error": "bad_stores"})
+                    return
+                updates["preferred_stores"] = [
+                    key
+                    for key in (str(item).strip().lower() for item in raw_stores_value)
+                    if key in STORES
+                ]
+
+            if "preferred_category" in payload:
+                category_value = str(payload.get("preferred_category") or "").strip()
+                if category_value not in SALE_CATEGORIES:
+                    self._send_json(400, {"ok": False, "error": "bad_category"})
+                    return
+                updates["preferred_category"] = category_value
+
+            if "alerts_enabled" in payload:
+                updates["alerts_enabled"] = bool(payload.get("alerts_enabled"))
+
+            settings = STORE.set_user_settings(user_id, **updates)
+            STORE.touch_identity(
+                identity["user_id"],
+                identity["username"],
+                identity["name"],
+                "settings",
+            )
+            self._send_json(200, {"ok": True, "settings": settings})
             return
 
         if parsed.path == "/api/favorites":
@@ -2703,6 +2937,20 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
+        if parsed.path == "/api/settings":
+            identity = _validated_identity(self._init_data())
+            if not identity:
+                self._send_json(401, {"ok": False, "error": "unauthorized"})
+                return
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "settings": STORE.get_user_settings(identity["user_id"]),
+                },
+            )
+            return
+
         if parsed.path == "/api/favorites":
             # Обране не потребує координат — відповідаємо без read_location.
             identity = _validated_identity(self._init_data())
@@ -2761,6 +3009,28 @@ class Handler(BaseHTTPRequestHandler):
             ]
             if not selected_stores:
                 selected_stores = list(STORES)
+
+        # Персоналізація: для звичайної сторінки (не AJAX) підставляємо
+        # збережені магазини/категорію, якщо користувач не задав їх явно.
+        page_identity: dict | None = None
+        if parsed.path not in ("/api/search", "/api/sales"):
+            page_identity = _validated_identity(self._init_data())
+            if page_identity:
+                saved_settings = STORE.get_user_settings(page_identity["user_id"])
+                if raw_stores is None:
+                    preferred = [
+                        key
+                        for key in (saved_settings.get("preferred_stores") or [])
+                        if key in STORES
+                    ]
+                    if preferred:
+                        selected_stores = preferred
+                if "category" not in params:
+                    saved_category = str(
+                        saved_settings.get("preferred_category") or ""
+                    )
+                    if saved_category in SALE_CATEGORIES:
+                        category = saved_category
 
         if active_tab in ("feedback", "favorites") and parsed.path not in (
             "/api/search",
@@ -2863,10 +3133,8 @@ class Handler(BaseHTTPRequestHandler):
             products = [p.to_dict() for p in found]
 
         attach_insights(products)
-        if products:
-            identity = _validated_identity(self._init_data())
-            if identity:
-                mark_favorite_products(products, identity["user_id"])
+        if products and page_identity:
+            mark_favorite_products(products, page_identity["user_id"])
         feedback_prefill = (params.get("prefill") or [""])[0].strip()[:300]
         html = render_page(
             query=query,
