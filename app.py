@@ -39,6 +39,18 @@ HOST = "0.0.0.0"
 PORT = 8000
 PAGE_SIZE = 12
 
+# Популярні запити для підказок під рядком пошуку.
+POPULAR_QUERIES = [
+    "молоко",
+    "яйця",
+    "банани",
+    "огірки",
+    "курка",
+    "сир",
+    "картопля",
+    "помідори",
+]
+
 STORE_LABELS = {key: value[0] for key, value in STORES.items()}
 
 FORM_HINTS = {
@@ -595,6 +607,130 @@ def custom_select(
     """
 
 
+def filter_and_sort_products(
+    products: list[dict],
+    sale_filter: str = "all",
+    sort_by: str = "unit",
+) -> list[dict]:
+    """Відфільтрувати та відсортувати товари для карток і JSON-відповіді."""
+    shown = [
+        p
+        for p in products
+        if sale_filter == "all" or p.get("sale_type") == sale_filter
+    ]
+    if sort_by == "price":
+        shown.sort(key=lambda p: (p.get("price") or 0, p.get("unit_price") or 0))
+    elif sort_by == "discount":
+        shown.sort(
+            key=lambda p: (
+                -(p.get("discount_percent") or 0),
+                p.get("price") or 0,
+            )
+        )
+    elif sort_by == "name":
+        shown.sort(key=lambda p: p.get("name", "").lower())
+    else:
+        shown.sort(
+            key=lambda p: (
+                p.get("unit_price") is None,
+                p.get("unit_price") or 0,
+                p.get("price") or 0,
+            )
+        )
+    return shown
+
+
+def render_empty_state(active_tab: str, query: str = "") -> str:
+    """Порожній стан з підказкою, що робити далі."""
+    if active_tab == "sales":
+        return (
+            "<div class='empty'><div class='empty-ico'>🏷️</div>"
+            "<h3>Акцій не знайдено</h3>"
+            "<p>Спробуйте іншу категорію або виберіть більше магазинів.</p></div>"
+        )
+    q = (query or "").strip()
+    action = ""
+    if q:
+        href = "/?" + urlencode(
+            {"tab": "feedback", "prefill": f"Не знайшов у пошуку: {q}"}
+        )
+        action = (
+            f"<a class='empty-action' href='{esc(href)}'>"
+            "Запропонувати товар</a>"
+        )
+    return (
+        "<div class='empty'><div class='empty-ico'>🔎</div>"
+        "<h3>Нічого не знайшлося</h3>"
+        "<p>Спробуйте інший запит або виберіть більше магазинів.</p>"
+        f"{action}</div>"
+    )
+
+
+def render_more_button(shown_count: int) -> str:
+    """Кнопка «Показати ще», якщо результатів більше за один екран."""
+    if shown_count <= PAGE_SIZE:
+        return ""
+    return (
+        f"<button class='more' id='more' type='button'>Показати ще "
+        f"({shown_count - PAGE_SIZE})</button>"
+    )
+
+
+def render_summary_html(
+    shown_count: int,
+    active_tab: str,
+    store_count: int,
+) -> str:
+    """Короткий підсумок: скільки товарів знайдено і в яких магазинах."""
+    what = "акційних товарів" if active_tab == "sales" else "товарів"
+    return (
+        "<div class='summary'>"
+        f"<b>{shown_count}</b> {what} · "
+        f"<b>{store_count}</b> магазинів"
+        "</div>"
+    )
+
+
+def render_errors_html(errors: list[tuple[str, str]]) -> str:
+    """Повідомлення про помилки магазинів."""
+    if not errors:
+        return ""
+    items = "".join(
+        f"<li><b>{esc(store)}</b>: {esc(msg)}</li>" for store, msg in errors
+    )
+    return (
+        "<div class='alert'><b>Не вдалося отримати дані:</b>"
+        f"<ul>{items}</ul></div>"
+    )
+
+
+def render_results_fragment(
+    active_tab: str,
+    query: str,
+    products: list[dict],
+    errors: list[tuple[str, str]],
+    selected_stores: list[str],
+    sale_filter: str = "all",
+    sort_by: str = "unit",
+    location: dict | None = None,
+) -> dict:
+    """HTML-фрагмент результатів для живого пошуку."""
+    shown = filter_and_sort_products(products, sale_filter, sort_by)
+    cards = "\n".join(render_card(p) for p in shown)
+    if not shown:
+        cards = render_empty_state(active_tab, query)
+    return {
+        "html": cards,
+        "summary_html": render_summary_html(
+            len(shown), active_tab, len(selected_stores)
+        ),
+        "errors_html": render_errors_html(errors),
+        "more_html": render_more_button(len(shown)),
+        "location_html": location_banner(location),
+        "count": len(shown),
+    }
+
+
 def render_page(
     query: str = "",
     products: list[dict] | None = None,
@@ -607,6 +743,7 @@ def render_page(
     active_tab: str = "search",
     category: str = "dairy",
     location: dict | None = None,
+    feedback_prefill: str = "",
 ) -> str:
     products = products or []
     errors = errors or []
@@ -653,93 +790,46 @@ def render_page(
         "idea",
     )
 
-    shown = [
-        p
-        for p in products
-        if sale_filter == "all" or p.get("sale_type") == sale_filter
-    ]
-    if sort_by == "price":
-        shown.sort(key=lambda p: (p.get("price") or 0, p.get("unit_price") or 0))
-    elif sort_by == "discount":
-        shown.sort(
-            key=lambda p: (
-                -(p.get("discount_percent") or 0),
-                p.get("price") or 0,
-            )
-        )
-    elif sort_by == "name":
-        shown.sort(key=lambda p: p.get("name", "").lower())
-    else:
-        shown.sort(
-            key=lambda p: (
-                p.get("unit_price") is None,
-                p.get("unit_price") or 0,
-                p.get("price") or 0,
-            )
-        )
+    shown = filter_and_sort_products(products, sale_filter, sort_by)
 
     cards = "\n".join(render_card(p) for p in shown)
     if searched and not shown:
-        if active_tab == "sales":
-            cards = (
-                "<div class='empty'><div class='empty-ico'>🏷️</div>"
-                "<h3>Акцій не знайдено</h3>"
-                "<p>Спробуйте іншу категорію або виберіть більше магазинів.</p></div>"
-            )
-        else:
-            cards = (
-                "<div class='empty'><div class='empty-ico'>🔎</div>"
-                "<h3>Нічого не знайшлося</h3>"
-                "<p>Спробуйте інший запит або виберіть більше магазинів.</p></div>"
-            )
+        cards = render_empty_state(active_tab, query)
 
-    more_button = ""
-    if len(shown) > PAGE_SIZE:
-        more_button = (
-            f"<button class='more' id='more' type='button'>Показати ще "
-            f"({len(shown) - PAGE_SIZE})</button>"
-        )
+    more_button = render_more_button(len(shown))
 
-    errors_html = ""
-    if errors:
-        items = "".join(
-            f"<li><b>{esc(store)}</b>: {esc(msg)}</li>" for store, msg in errors
-        )
-        errors_html = (
-            "<div class='alert'><b>Не вдалося отримати дані:</b>"
-            f"<ul>{items}</ul></div>"
-        )
+    errors_html = render_errors_html(errors)
 
     summary = ""
     if searched:
-        what = "акційних товарів" if active_tab == "sales" else "товарів"
-        summary = (
-            "<div class='summary'>"
-            f"<b>{len(shown)}</b> {what} · <b>{len(selected_stores)}</b> магазинів"
-            "</div>"
-        )
+        summary = render_summary_html(len(shown), active_tab, len(selected_stores))
 
     search_form = f"""
-    <form class="search" id="search-form" method="get" action="/">
+    <form class="search" id="search-form" method="get" action="/"
+          data-live data-tab="search" novalidate>
       <input type="hidden" name="tab" value="search">
       {location_controls(location)}
       <div class="line">
         <div class="input-wrap">
           <span class="ico">🔍</span>
-          <input type="text" name="q" value="{esc(query)}"
-                 placeholder="Наприклад: молоко, огірок, банани">
+          <input type="text" name="q" id="search-input" value="{esc(query)}"
+                 placeholder="Наприклад: молоко, огірок, банани"
+                 autocomplete="off" autocapitalize="off" spellcheck="false"
+                 enterkeyhint="search">
         </div>
         {sale_select}
         {sort_select}
         <input type="hidden" name="limit" value="{limit}">
         <button class="submit" id="submit-btn" type="submit">Знайти</button>
       </div>
+      <div class="suggest" id="search-suggest" hidden></div>
       <div class="chips">{store_checks}</div>
     </form>
     """
 
     sales_form = f"""
-    <form class="search" id="sales-form" method="get" action="/">
+    <form class="search" id="sales-form" method="get" action="/"
+          data-live data-tab="sales" novalidate>
       <input type="hidden" name="tab" value="sales">
       {location_controls(location)}
       <div class="line">
@@ -759,7 +849,7 @@ def render_page(
         <button class="submit" id="feedback-btn" type="submit">Надіслати</button>
       </div>
       <textarea id="feedback-text" name="text" rows="4" maxlength="2000"
-                placeholder="Напишіть ідею або опишіть, що працює неправильно..."></textarea>
+                placeholder="Напишіть ідею або опишіть, що працює неправильно...">{esc(feedback_prefill)}</textarea>
       <div class="form-status" id="feedback-status" role="status"></div>
       <p class="form-note">Повідомлення надійде адміністратору через бота.</p>
     </form>
@@ -821,7 +911,9 @@ def render_page(
         return "/?" + urlencode(params, doseq=True)
 
     location_banner_html = (
-        "" if active_tab in ("feedback", "favorites") else location_banner(location)
+        ""
+        if active_tab in ("feedback", "favorites")
+        else f"<div id='location-banner'>{location_banner(location)}</div>"
     )
 
     favorites_panel = f"""
@@ -833,20 +925,27 @@ def render_page(
     if active_tab == "favorites":
         main_content = favorites_panel
     else:
-        main_content = f'<div class="grid" id="grid">{cards}</div>\n{more_button}'
+        main_content = (
+            f'<div class="grid" id="grid">{cards}</div>\n'
+            f'<div id="more-wrap">{more_button}</div>'
+        )
 
     tabs_html = f"""
     <nav class="tabs" aria-label="Розділи">
-      <a class="tab {'active' if active_tab == 'search' else ''}" href="{esc(tab_url('search'))}">
+      <a class="tab {'active' if active_tab == 'search' else ''}" data-tab-link="search"
+         href="{esc(tab_url('search'))}">
         <span class="tab-ico">🔍</span><span>Пошук</span>
       </a>
-      <a class="tab {'active' if active_tab == 'sales' else ''}" href="{esc(tab_url('sales'))}">
+      <a class="tab {'active' if active_tab == 'sales' else ''}" data-tab-link="sales"
+         href="{esc(tab_url('sales'))}">
         <span class="tab-ico">🏷️</span><span>Акції</span>
       </a>
-      <a class="tab {'active' if active_tab == 'favorites' else ''}" href="{esc(tab_url('favorites'))}">
+      <a class="tab {'active' if active_tab == 'favorites' else ''}" data-tab-link="favorites"
+         href="{esc(tab_url('favorites'))}">
         <span class="tab-ico">⭐</span><span>Обране</span>
       </a>
-      <a class="tab {'active' if active_tab == 'feedback' else ''}" href="{esc(tab_url('feedback'))}">
+      <a class="tab {'active' if active_tab == 'feedback' else ''}" data-tab-link="feedback"
+         href="{esc(tab_url('feedback'))}">
         <span class="tab-ico">💬</span><span>Відгук</span>
       </a>
     </nav>
@@ -1045,6 +1144,59 @@ def render_page(
   .summary {{ margin: 4px 2px 12px; color: var(--muted); font-size: 13px; }}
   .summary b {{ color: var(--green); }}
   .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }}
+  .suggest {{
+    display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px;
+  }}
+  .suggest[hidden] {{ display: none; }}
+  .suggest-label {{
+    width: 100%; margin: 2px 0 0; color: var(--muted);
+    font-size: 11px; font-weight: 700; letter-spacing: .04em;
+    text-transform: uppercase;
+  }}
+  .suggest-chip {{
+    padding: 7px 12px; border-radius: 999px; cursor: pointer;
+    border: 1px dashed var(--border); background: transparent;
+    color: var(--muted); font: inherit; font-size: 13px;
+  }}
+  .suggest-chip:hover, .suggest-chip:focus-visible {{
+    color: var(--text); border-color: var(--green);
+  }}
+  .empty-action {{
+    display: inline-block; margin-top: 14px; padding: 10px 18px;
+    border-radius: 999px; text-decoration: none; font-size: 13px; font-weight: 700;
+    color: var(--green); border: 1px solid rgba(52,211,153,.35);
+    background: rgba(52,211,153,.10);
+  }}
+  .sk-card {{
+    display: flex; gap: 12px; padding: 12px; min-height: 140px;
+    border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--surface);
+  }}
+  .sk-thumb {{
+    flex: 0 0 96px; height: 116px; border-radius: 12px;
+  }}
+  .sk-body {{ flex: 1; display: flex; flex-direction: column; gap: 9px; padding-top: 4px; }}
+  .sk-line {{ height: 12px; border-radius: 999px; }}
+  .sk-line.short {{ width: 38%; }}
+  .sk-line.tiny {{ width: 60%; height: 10px; }}
+  .sk-line.price {{ width: 46%; height: 22px; margin-top: auto; }}
+  .sk-thumb, .sk-line {{
+    background: linear-gradient(
+      90deg,
+      var(--surface-2) 0%,
+      rgba(148,163,184,.22) 50%,
+      var(--surface-2) 100%
+    );
+    background-size: 200% 100%;
+    animation: shimmer 1.2s linear infinite;
+  }}
+  @keyframes shimmer {{
+    from {{ background-position: 200% 0; }}
+    to {{ background-position: -200% 0; }}
+  }}
+  @media (prefers-reduced-motion: reduce) {{
+    .sk-thumb, .sk-line {{ animation: none; }}
+  }}
   .card {{
     display: flex; gap: 12px; padding: 12px; min-height: 140px;
     border: 1px solid var(--border); border-radius: var(--radius);
@@ -1205,6 +1357,7 @@ def render_page(
     border: 1px solid var(--border); background: var(--surface);
     color: var(--text); font-weight: 600; cursor: pointer;
   }}
+  .more[hidden] {{ display: none; }}
   .empty {{
     grid-column: 1/-1; text-align: center; padding: 48px 18px;
     border: 1px dashed var(--border); border-radius: var(--radius); color: var(--muted);
@@ -1262,8 +1415,8 @@ def render_page(
   <div class="tip">{tip_text}</div>
 
   {location_banner_html}
-  {summary}
-  {errors_html}
+  <div id="summary">{summary}</div>
+  <div id="errors">{errors_html}</div>
   {main_content}
 </div>
 
@@ -1317,6 +1470,11 @@ def render_page(
     tg.ready();
     tg.expand();
   }}
+
+  var ACTIVE_TAB = {json.dumps(active_tab)};
+  var PAGE_SIZE = {PAGE_SIZE};
+  var PAGE_CATEGORY = {json.dumps(category)};
+  var POPULAR_QUERIES = {json.dumps(POPULAR_QUERIES, ensure_ascii=False)};
 
   function initData() {{
     return tg && tg.initData ? tg.initData : '';
@@ -1524,14 +1682,363 @@ def render_page(
     }});
   }});
 
-  document.querySelectorAll('form.search:not(#feedback-form)').forEach(function (form) {{
-    form.addEventListener('submit', function () {{
-      var btn = form.querySelector('button[type=submit]');
-      if (btn) {{
-        btn.textContent = 'Шукаємо...';
-        btn.disabled = true;
+  function escapeHtml(value) {{
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }}
+
+  function skeletonCards() {{
+    var html = '';
+    for (var i = 0; i < 6; i += 1) {{
+      html += ''
+        + '<div class="sk-card" aria-hidden="true">'
+        +   '<div class="sk-thumb"></div>'
+        +   '<div class="sk-body">'
+        +     '<div class="sk-line short"></div>'
+        +     '<div class="sk-line"></div>'
+        +     '<div class="sk-line tiny"></div>'
+        +     '<div class="sk-line price"></div>'
+        +   '</div>'
+        + '</div>';
+    }}
+    return html;
+  }}
+
+  function bindMoreButton() {{
+    var grid = document.getElementById('grid');
+    var more = document.getElementById('more');
+    if (!grid) return;
+    var all = Array.prototype.slice.call(grid.querySelectorAll('.card'));
+    var shown = PAGE_SIZE;
+    all.forEach(function (card, i) {{ card.hidden = i >= shown; }});
+    if (more) {{
+      more.hidden = all.length <= shown;
+      more.textContent = 'Показати ще (' + Math.max(0, all.length - shown) + ')';
+      more.onclick = function () {{
+        shown += PAGE_SIZE;
+        all.forEach(function (card, i) {{ card.hidden = i >= shown; }});
+        if (shown >= all.length) {{
+          more.hidden = true;
+        }} else {{
+          more.textContent = 'Показати ще (' + (all.length - shown) + ')';
+        }}
+      }};
+    }}
+  }}
+
+  function formParams(form) {{
+    var params = new URLSearchParams();
+    Array.prototype.slice.call(form.elements || []).forEach(function (el) {{
+      if (!el || !el.name || el.disabled) return;
+      if ((el.type === 'checkbox' || el.type === 'radio') && !el.checked) return;
+      var value = String(el.value || '').trim();
+      if (!value && el.name !== 'q') return;
+      if (el.name === 'q' && !value) return;
+      params.append(el.name, value);
+    }});
+    return params;
+  }}
+
+  function setFormFromParams(form, params) {{
+    if (!form || !params) return;
+    var q = params.get('q');
+    if (q !== null) {{
+      var qInput = form.querySelector('input[name="q"]');
+      if (qInput) qInput.value = q;
+    }}
+    ['sale', 'sort', 'category', 'limit', 'address', 'lat', 'lon'].forEach(function (name) {{
+      var value = params.get(name);
+      if (value === null) return;
+      var input = form.querySelector('[name="' + name + '"]');
+      if (!input) return;
+      input.value = value;
+      if (name === 'sale' || name === 'sort' || name === 'category') {{
+        var select = input.closest('.select');
+        if (select) {{
+          try {{
+            var options = JSON.parse(select.dataset.options || '[]');
+            for (var i = 0; i < options.length; i += 1) {{
+              if (String(options[i][0]) === String(value)) {{
+                var valueEl = select.querySelector('.select-value');
+                if (valueEl) valueEl.textContent = String(options[i][1]);
+                break;
+              }}
+            }}
+          }} catch (err) {{}}
+        }}
       }}
     }});
+    var stores = params.getAll('stores');
+    if (stores.length) {{
+      form.querySelectorAll('input[name="stores"]').forEach(function (box) {{
+        box.checked = stores.indexOf(box.value) >= 0;
+      }});
+    }}
+  }}
+
+  var liveRequest = 0;
+  var liveTimer = null;
+
+  function renderLiveResult(data) {{
+    var grid = document.getElementById('grid');
+    var summary = document.getElementById('summary');
+    var errors = document.getElementById('errors');
+    var moreWrap = document.getElementById('more-wrap');
+    var locationBanner = document.getElementById('location-banner');
+    if (grid) grid.innerHTML = data.html || '';
+    if (summary) summary.innerHTML = data.summary_html || '';
+    if (errors) errors.innerHTML = data.errors_html || '';
+    if (moreWrap) moreWrap.innerHTML = data.more_html || '';
+    if (locationBanner && typeof data.location_html === 'string') {{
+      locationBanner.innerHTML = data.location_html;
+    }}
+    bindMoreButton();
+    loadFavoriteKeys();
+  }}
+
+  function runLiveSearch(form, opts) {{
+    if (!form) return;
+    opts = opts || {{}};
+    var params = formParams(form);
+    var tab = form.getAttribute('data-tab') || ACTIVE_TAB || 'search';
+    var isSearch = tab === 'search';
+    var query = (params.get('q') || '').trim();
+    if (isSearch && !query) {{
+      return;
+    }}
+    var endpoint = isSearch ? '/api/search' : '/api/sales';
+    params.set('format', 'html');
+    var url = endpoint + '?' + params.toString();
+    var pageParams = new URLSearchParams(params.toString());
+    pageParams.delete('format');
+    pageParams.set('tab', tab);
+    var pageUrl = '/?' + pageParams.toString();
+
+    if (opts.push !== false) {{
+      try {{
+        if (opts.replace) {{
+          window.history.replaceState({{ tab: tab }}, '', pageUrl);
+        }} else {{
+          window.history.pushState({{ tab: tab }}, '', pageUrl);
+        }}
+      }} catch (err) {{}}
+    }}
+
+    if (isSearch) {{
+      rememberRecentQuery(query);
+      renderSuggestions(form);
+    }}
+
+    var grid = document.getElementById('grid');
+    var summary = document.getElementById('summary');
+    var errors = document.getElementById('errors');
+    var moreWrap = document.getElementById('more-wrap');
+    if (summary) summary.innerHTML = '<div class="summary">Шукаємо найкращі ціни…</div>';
+    if (errors) errors.innerHTML = '';
+    if (moreWrap) moreWrap.innerHTML = '';
+    if (grid) grid.innerHTML = skeletonCards();
+
+    var button = form.querySelector('button[type=submit]');
+    var oldText = button ? button.textContent : '';
+    if (button) {{
+      button.disabled = true;
+      button.textContent = 'Шукаємо...';
+    }}
+
+    var requestId = ++liveRequest;
+    fetch(url, {{
+      headers: {{ 'X-Telegram-Init-Data': initData() }}
+    }})
+      .then(function (res) {{ return res.json(); }})
+      .then(function (data) {{
+        if (requestId !== liveRequest) return;
+        renderLiveResult(data || {{}});
+      }})
+      .catch(function () {{
+        if (requestId !== liveRequest) return;
+        if (grid) {{
+          grid.innerHTML = ''
+            + '<div class="empty"><div class="empty-ico">⚠️</div>'
+            + '<h3>Не вдалося завантажити</h3>'
+            + '<p>Перевірте зʼєднання та спробуйте ще раз.</p></div>';
+        }}
+        if (summary) summary.innerHTML = '';
+      }})
+      .finally(function () {{
+        if (button) {{
+          button.disabled = false;
+          button.textContent = oldText || (isSearch ? 'Знайти' : 'Показати акції');
+        }}
+      }});
+  }}
+
+  function scheduleLiveSearch(form, delay) {{
+    if (liveTimer) clearTimeout(liveTimer);
+    liveTimer = setTimeout(function () {{
+      runLiveSearch(form, {{ push: true, replace: true }});
+    }}, typeof delay === 'number' ? delay : 350);
+  }}
+
+  function readRecentQueries() {{
+    try {{
+      var raw = JSON.parse(localStorage.getItem('gde-recent-queries') || '[]');
+      if (!Array.isArray(raw)) return [];
+      return raw.filter(function (item) {{ return typeof item === 'string' && item.trim(); }}).slice(0, 6);
+    }} catch (err) {{
+      return [];
+    }}
+  }}
+
+  function rememberRecentQuery(query) {{
+    var q = String(query || '').trim();
+    if (q.length < 2) return;
+    var items = readRecentQueries().filter(function (item) {{
+      return item.toLowerCase() !== q.toLowerCase();
+    }});
+    items.unshift(q);
+    try {{
+      localStorage.setItem('gde-recent-queries', JSON.stringify(items.slice(0, 6)));
+    }} catch (err) {{}}
+  }}
+
+  function renderSuggestions(form) {{
+    var box = form ? form.querySelector('#search-suggest') : null;
+    var input = form ? form.querySelector('input[name="q"]') : null;
+    if (!box || !input) return;
+    var current = String(input.value || '').trim().toLowerCase();
+    if (current.length >= 2) {{
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }}
+    var recent = readRecentQueries();
+    var popular = POPULAR_QUERIES.filter(function (item) {{
+      return recent.map(function (r) {{ return r.toLowerCase(); }}).indexOf(String(item).toLowerCase()) < 0;
+    }}).slice(0, 6);
+    var html = '';
+    if (recent.length) {{
+      html += '<div class="suggest-label">Нещодавні</div>';
+      recent.slice(0, 4).forEach(function (item) {{
+        html += '<button type="button" class="suggest-chip" data-suggest="' + escapeHtml(item) + '">' + escapeHtml(item) + '</button>';
+      }});
+    }}
+    if (popular.length) {{
+      html += '<div class="suggest-label">Популярні</div>';
+      popular.slice(0, 6).forEach(function (item) {{
+        html += '<button type="button" class="suggest-chip" data-suggest="' + escapeHtml(item) + '">' + escapeHtml(item) + '</button>';
+      }});
+    }}
+    box.innerHTML = html;
+    box.hidden = !html;
+  }}
+
+  document.querySelectorAll('form[data-live]').forEach(function (form) {{
+    form.addEventListener('submit', function (e) {{
+      e.preventDefault();
+      if (liveTimer) clearTimeout(liveTimer);
+      runLiveSearch(form, {{ push: true, replace: false }});
+    }});
+
+    form.querySelectorAll('input[type="checkbox"], input[type="radio"]').forEach(function (input) {{
+      input.addEventListener('change', function () {{
+        runLiveSearch(form, {{ push: true, replace: true }});
+      }});
+    }});
+
+    var queryInput = form.querySelector('input[name="q"]');
+    if (queryInput) {{
+      renderSuggestions(form);
+      queryInput.addEventListener('focus', function () {{ renderSuggestions(form); }});
+      queryInput.addEventListener('input', function () {{
+        renderSuggestions(form);
+        var value = String(queryInput.value || '').trim();
+        if (value.length >= 2) {{
+          scheduleLiveSearch(form, 350);
+        }} else if (!value) {{
+          if (liveTimer) clearTimeout(liveTimer);
+        }}
+      }});
+    }}
+
+    var suggestBox = form.querySelector('#search-suggest');
+    if (suggestBox) {{
+      suggestBox.addEventListener('click', function (e) {{
+        var chip = e.target.closest('[data-suggest]');
+        if (!chip || !queryInput) return;
+        queryInput.value = chip.getAttribute('data-suggest') || '';
+        renderSuggestions(form);
+        runLiveSearch(form, {{ push: true, replace: false }});
+      }});
+    }}
+  }});
+
+  // Після вибору в нижній панелі (сортування/тип/категорія) запускаємо живий пошук.
+  openSheet = function (select) {{
+    if (!backdrop || !sheetTitle || !sheetList) return;
+    var options = [];
+    try {{
+      options = JSON.parse(select.dataset.options || '[]');
+    }} catch (err) {{
+      options = [];
+    }}
+    var input = select.querySelector('input[type=hidden]');
+    var current = input ? input.value : '';
+    sheetTitle.textContent = select.dataset.title || 'Вибір';
+    sheetList.innerHTML = '';
+    options.forEach(function (opt) {{
+      var value = String(opt[0]);
+      var label = String(opt[1]);
+      var item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'sheet-option' + (value === current ? ' is-active' : '');
+      item.setAttribute('role', 'option');
+      item.setAttribute('aria-selected', value === current ? 'true' : 'false');
+      var text = document.createElement('span');
+      text.textContent = label;
+      var tick = document.createElement('span');
+      tick.className = 'sheet-tick';
+      tick.textContent = '✓';
+      item.appendChild(text);
+      item.appendChild(tick);
+      item.addEventListener('click', function () {{
+        var changed = !input || input.value !== value;
+        if (input) input.value = value;
+        var valueEl = select.querySelector('.select-value');
+        if (valueEl) valueEl.textContent = label;
+        closeSheet();
+        if (changed) {{
+          var liveForm = select.closest('form[data-live]');
+          if (liveForm) runLiveSearch(liveForm, {{ push: true, replace: true }});
+        }}
+      }});
+      sheetList.appendChild(item);
+    }});
+    backdrop.hidden = false;
+    document.body.classList.add('sheet-open');
+  }};
+
+  window.addEventListener('popstate', function () {{
+    try {{
+      var params = new URLSearchParams(window.location.search || '');
+      var tab = params.get('tab') || 'search';
+      var liveForm = document.querySelector('form[data-live][data-tab="' + tab + '"]');
+      if (!liveForm) {{
+        window.location.reload();
+        return;
+      }}
+      setFormFromParams(liveForm, params);
+      if (tab === 'search' && !(params.get('q') || '').trim()) {{
+        window.location.reload();
+        return;
+      }}
+      runLiveSearch(liveForm, {{ push: false, replace: true }});
+    }} catch (err) {{
+      window.location.reload();
+    }}
   }});
 
   // --- Відгук: надсилаємо через HTTP, без sendData ---
@@ -1865,18 +2372,7 @@ def render_page(
 
   loadFavoriteKeys();
   loadFavorites();
-
-  var all = Array.prototype.slice.call(document.querySelectorAll('.card'));
-  var shown = {PAGE_SIZE};
-  all.forEach(function (card, i) {{ card.hidden = i >= shown; }});
-  var more = document.getElementById('more');
-  if (more) {{
-    more.addEventListener('click', function () {{
-      shown += {PAGE_SIZE};
-      all.forEach(function (card, i) {{ card.hidden = i >= shown; }});
-      if (shown >= all.length) more.remove();
-    }});
-  }}
+  bindMoreButton();
 }})();
 </script>
 </body>
@@ -2232,21 +2728,37 @@ class Handler(BaseHTTPRequestHandler):
 
         products: list[dict] = []
         errors: list[tuple[str, str]] = []
+        wants_html = (params.get("format") or [""])[0].strip().lower() == "html"
         if parsed.path == "/api/search":
             found, errors = find_products(
                 query or "продукт", selected_stores, limit, location=location
             )
             products = [p.to_dict() for p in found]
             attach_insights(products)
-            payload = json.dumps(
-                {
-                    "query": query,
-                    "products": products,
-                    "errors": errors,
-                    "location": location,
-                },
-                ensure_ascii=False,
-            ).encode("utf-8")
+            if wants_html:
+                identity = _validated_identity(self._init_data())
+                if identity:
+                    mark_favorite_products(products, identity["user_id"])
+            response: dict[str, object] = {
+                "query": query,
+                "products": products,
+                "errors": errors,
+                "location": location,
+            }
+            if wants_html:
+                response.update(
+                    render_results_fragment(
+                        "search",
+                        query,
+                        products,
+                        errors,
+                        selected_stores,
+                        sale_filter,
+                        sort_by,
+                        location,
+                    )
+                )
+            payload = json.dumps(response, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
@@ -2261,15 +2773,30 @@ class Handler(BaseHTTPRequestHandler):
             )
             sale_products = [p.to_dict() for p in found]
             attach_insights(sale_products)
-            payload = json.dumps(
-                {
-                    "category": category,
-                    "products": sale_products,
-                    "errors": errors,
-                    "location": location,
-                },
-                ensure_ascii=False,
-            ).encode("utf-8")
+            if wants_html:
+                identity = _validated_identity(self._init_data())
+                if identity:
+                    mark_favorite_products(sale_products, identity["user_id"])
+            response = {
+                "category": category,
+                "products": sale_products,
+                "errors": errors,
+                "location": location,
+            }
+            if wants_html:
+                response.update(
+                    render_results_fragment(
+                        "sales",
+                        category,
+                        sale_products,
+                        errors,
+                        selected_stores,
+                        sale_filter,
+                        sort_by,
+                        location,
+                    )
+                )
+            payload = json.dumps(response, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
@@ -2295,6 +2822,7 @@ class Handler(BaseHTTPRequestHandler):
             identity = _validated_identity(self._init_data())
             if identity:
                 mark_favorite_products(products, identity["user_id"])
+        feedback_prefill = (params.get("prefill") or [""])[0].strip()[:300]
         html = render_page(
             query=query,
             products=products,
@@ -2307,6 +2835,7 @@ class Handler(BaseHTTPRequestHandler):
             active_tab=active_tab,
             category=category,
             location=location,
+            feedback_prefill=feedback_prefill,
         )
         body = html.encode("utf-8")
         self.send_response(200)
