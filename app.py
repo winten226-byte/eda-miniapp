@@ -2320,7 +2320,7 @@ def render_page(
       if (price != null && isFinite(price)) lines.push('💰 ' + price.toFixed(2) + ' грн');
       if (oldPrice != null && isFinite(oldPrice)) lines.push('Було: ' + oldPrice.toFixed(2) + ' грн');
       if (productUrl) lines.push(productUrl);
-      var text = lines.join('\n');
+      var text = lines.join('\\n');
       var shareLink = 'https://t.me/share/url?url='
         + encodeURIComponent(productUrl || window.location.href)
         + '&text=' + encodeURIComponent(text);
