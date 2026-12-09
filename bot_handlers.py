@@ -67,9 +67,7 @@ INFO_TEXT = (
     "⭐ Обране — товари, за якими стежить бот; натисніть ♡ на картці, "
     "щоб додати товар і налаштувати сповіщення про зниження ціни;\n"
     "💬 Відгук — надішліть ідею або повідомте про несправність.\n\n"
-    "Є сортування за ціною, ціною за кг/л та розміром знижки.\n"
-    "Бейдж «знижка онлайн» означає ціну з каталогу: офлайн-акції "
-    "у магазині можуть відрізнятися."
+    "Є сортування за ціною, ціною за кг/л та розміром знижки."
 )
 
 
@@ -350,47 +348,9 @@ def register_handlers(
             print(f"[location] Не вдалося визначити магазини: {exc}", flush=True)
             location = {}
 
-        def label(item: dict) -> str:
-            parts = [
-                str(item.get(key) or "")
-                for key in ("name", "city", "address")
-                if item.get(key)
-            ]
-            where = parts[0] if parts else ""
-            for part in parts[1:]:
-                if part not in where:
-                    where = " ".join(filter(None, (where, part)))
-            distance = item.get("distance_km")
-            dist = f" · ~{distance} км" if distance is not None else ""
-            return f"• <b>{html.escape(where or 'найближчий магазин')}</b>{dist}"
-
-        lines: list[str] = []
-        branches = location.get("branches") or []
-        if not branches and location.get("branch"):
-            branches = [location["branch"]]
-        if branches:
-            lines.append("<b>Сільпо:</b>")
-            lines.extend(label(branch) for branch in branches)
-        for key, title in (("atb", "АТБ"), ("varus", "Варус"), ("novus", "Новус")):
-            shop = location.get(key)
-            if shop:
-                lines.append(f"<b>{title}:</b>")
-                lines.append(label(shop))
-
-        if lines:
-            text = (
-                "📍 Геолокацію збережено. Обрано найближчі магазини:\n"
-                + "\n".join(lines)
-                + "\n\nЦіни й асортимент беремо саме з цих магазинів.\n"
-            )
-        else:
-            text = (
-                "📍 Геолокацію збережено, але список найближчих магазинів "
-                "тимчасово недоступний.\n\n"
-            )
-        text += (
-            "Для Траш і Велмарт — ціни сайту без прив'язки до магазину.\n"
-            "Знижки в боті — з онлайн-каталогів; офлайн-акції можуть відрізнятися."
+        text = (
+            "📍 Геолокацію збережено. "
+            "Найближчі магазини враховано в Mini App."
         )
         url = get_url()
         markup = build_inline_kb(url) if url else build_reply_kb()
@@ -479,7 +439,7 @@ def register_handlers(
             "start_caption": "🛒 Знаходьте найвигідніші продукти у Сільпо, АТБ, Варус, Новус, Траш і Велмарт.\n\nНатисни «Відкрити», щоб запустити Mini App 👇",
             "start_reply": "Користуйтеся кнопками нижче 👇",
             "start_no_url": "HTTPS-посилання для Mini App поки не знайдено.\nЗапустіть <code>python tunnel.py</code> або надішліть:\n<code>/seturl https://ваш-домен.lhr.life</code>",
-            "info_text": "ℹ️ Інформація\n\nБот порівнює ціни в українських супермаркетах.\nНатисніть «📍 Шукати біля мене» у Mini App — тоді для Сільпо візьмемо асортимент трьох найближчих відділень, а для АТБ, Варуса й Новуса — ціни й наявність у найближчому магазині.\n\nУ Mini App чотири вкладки знизу:\n🔍 Пошук — пошук товару за назвою;\n🏷️ Акції — товари зі знижкою, з вибором категорії і магазинів;\n⭐ Обране — товари, за якими стежить бот; натисніть ♡ на картці, щоб додати товар і налаштувати сповіщення про зниження ціни;\n💬 Відгук — надішліть ідею або повідомте про несправність.\n\nЄ сортування за ціною, ціною за кг/л та розміром знижки.\nБейдж «знижка онлайн» означає ціну з каталогу: офлайн-акції у магазині можуть відрізнятися.",
+            "info_text": "ℹ️ Інформація\n\nБот порівнює ціни в українських супермаркетах.\nНатисніть «📍 Шукати біля мене» у Mini App — тоді для Сільпо візьмемо асортимент трьох найближчих відділень, а для АТБ, Варуса й Новуса — ціни й наявність у найближчому магазині.\n\nУ Mini App чотири вкладки знизу:\n🔍 Пошук — пошук товару за назвою;\n🏷️ Акції — товари зі знижкою, з вибором категорії і магазинів;\n⭐ Обране — товари, за якими стежить бот; натисніть ♡ на картці, щоб додати товар і налаштувати сповіщення про зниження ціни;\n💬 Відгук — надішліть ідею або повідомте про несправність.\n\nЄ сортування за ціною, ціною за кг/л та розміром знижки.",
             "app_no_url": "Посилання ще не задано. Використовуйте /seturl <https://...>",
             "app_launch": "Запускайте Mini App:",
             "feedback_prompt": "💬 Напишіть ідею або повідомте про несправність.\nПросто надішліть текст — він потрапить адміністратору.",
@@ -514,7 +474,7 @@ def register_handlers(
             "start_caption": "🛒 Находите самые выгодные продукты в Сильпо, АТБ, Варус, Новус, Траш и Велмарт.\n\nНажмите «Открыть», чтобы запустить Mini App 👇",
             "start_reply": "Пользуйтесь кнопками ниже 👇",
             "start_no_url": "HTTPS-ссылка для Mini App пока не найдена.\nЗапустите <code>python tunnel.py</code> или отправьте:\n<code>/seturl https://ваш-домен.lhr.life</code>",
-            "info_text": "ℹ️ Информация\n\nБот сравнивает цены в украинских супермаркетах.\nНажмите «📍 Искать рядом со мной» в Mini App — тогда для Сильпо возьмём ассортимент трёх ближайших отделений, а для АТБ, Варуса и Новуса — цены и наличие в ближайшем магазине.\n\nВ Mini App четыре вкладки снизу:\n🔍 Поиск — поиск товара по названию;\n🏷️ Акции — товары со скидкой, с выбором категории и магазинов;\n⭐ Избранное — товары, за которыми следит бот; нажмите ♡ на карточке, чтобы добавить товар и настроить уведомления о снижении цены;\n💬 Отзыв — отправьте идею или сообщите о неисправности.\n\nЕсть сортировка по цене, цене за кг/л и размеру скидки.\nБейдж «скидка онлайн» означает цену из каталога: офлайн-акции в магазине могут отличаться.",
+            "info_text": "ℹ️ Информация\n\nБот сравнивает цены в украинских супермаркетах.\nНажмите «📍 Искать рядом со мной» в Mini App — тогда для Сильпо возьмём ассортимент трёх ближайших отделений, а для АТБ, Варуса и Новуса — цены и наличие в ближайшем магазине.\n\nВ Mini App четыре вкладки снизу:\n🔍 Поиск — поиск товара по названию;\n🏷️ Акции — товары со скидкой, с выбором категории и магазинов;\n⭐ Избранное — товары, за которыми следит бот; нажмите ♡ на карточке, чтобы добавить товар и настроить уведомления о снижении цены;\n💬 Отзыв — отправьте идею или сообщите о неисправности.\n\nЕсть сортировка по цене, цене за кг/л и размеру скидки.",
             "app_no_url": "Ссылка ещё не задана. Используйте /seturl <https://...>",
             "app_launch": "Запускайте Mini App:",
             "feedback_prompt": "💬 Напишите идею или сообщите о неисправности.\nПросто отправьте текст — он попадёт администратору.",
@@ -549,7 +509,7 @@ def register_handlers(
             "start_caption": "🛒 Find the best-value groceries at Silpo, ATB, Varus, Novus, Thrash and Velmart.\n\nTap “Open” to launch the Mini App 👇",
             "start_reply": "Use the buttons below 👇",
             "start_no_url": "No HTTPS link for the Mini App yet.\nRun <code>python tunnel.py</code> or send:\n<code>/seturl https://your-domain.lhr.life</code>",
-            "info_text": "ℹ️ Information\n\nThe bot compares prices in Ukrainian supermarkets.\nTap “📍 Search near me” in the Mini App — Silpo will use the three nearest branches, while ATB, Varus and Novus will use the nearest store.\n\nThe Mini App has four tabs at the bottom:\n🔍 Search — find a product by name;\n🏷️ Deals — discounted items with category and store filters;\n⭐ Favorites — products the bot tracks; tap ♡ on a card to add a product and set a price-drop alert;\n💬 Feedback — send an idea or report a bug.\n\nYou can sort by price, price per kg/l and discount size.\nThe “online discount” badge means the online catalog price: in-store promos may differ.",
+            "info_text": "ℹ️ Information\n\nThe bot compares prices in Ukrainian supermarkets.\nTap “📍 Search near me” in the Mini App — Silpo will use the three nearest branches, while ATB, Varus and Novus will use the nearest store.\n\nThe Mini App has four tabs at the bottom:\n🔍 Search — find a product by name;\n🏷️ Deals — discounted items with category and store filters;\n⭐ Favorites — products the bot tracks; tap ♡ on a card to add a product and set a price-drop alert;\n💬 Feedback — send an idea or report a bug.\n\nYou can sort by price, price per kg/l and discount size.",
             "app_no_url": "The link is not set yet. Use /seturl <https://...>",
             "app_launch": "Launching the Mini App:",
             "feedback_prompt": "💬 Write an idea or report a bug.\nJust send the text — it will reach the administrator.",

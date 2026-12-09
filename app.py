@@ -53,16 +53,6 @@ POPULAR_QUERIES = [
 
 STORE_LABELS = {key: value[0] for key, value in STORES.items()}
 
-FORM_HINTS = {
-    "свіжий": ("свіжий", "hint-fresh"),
-    "солений": ("солений", "hint-salted"),
-    "маринований": ("маринований", "hint-marinated"),
-    "консервований": ("консерви", "hint-other"),
-    "квашений": ("квашений", "hint-other"),
-    "сушений": ("сушений", "hint-dried"),
-    "швидкозаморожений": ("заморожений", "hint-other"),
-}
-
 SALE_LABELS = {
     "weighted": "на вагу",
     "piece": "штучно",
@@ -260,58 +250,6 @@ def location_controls(location: dict | None) -> str:
       </div>
       <div class="location-status" role="status"></div>
     """
-
-
-def location_banner(location: dict | None) -> str:
-    """Показуємо, з яких магазинів узято ціни та асортимент."""
-    if not location:
-        return ""
-
-    def label(item: dict) -> str:
-        parts = [
-            str(item.get(key) or "")
-            for key in ("name", "city", "address")
-            if item.get(key)
-        ]
-        # Назва часто вже містить адресу — не дублюємо її.
-        where = parts[0] if parts else ""
-        for part in parts[1:]:
-            if part not in where:
-                where = " ".join(filter(None, (where, part)))
-        distance = item.get("distance_km")
-        dist = f" · ~{distance} км" if distance is not None else ""
-        return f"<b>{esc(where or 'найближчий магазин')}</b>{dist}"
-
-    lines: list[str] = []
-    branches = location.get("branches") or []
-    if not branches and location.get("branch"):
-        branches = [location["branch"]]
-    if branches:
-        lines.append("Сільпо: " + ", ".join(label(branch) for branch in branches))
-    for key, title in (("atb", "АТБ"), ("varus", "Варус"), ("novus", "Новус")):
-        shop = location.get(key)
-        if shop:
-            lines.append(f"{title}: {label(shop)}")
-
-    if lines:
-        how = {
-            "geo": "за вашою геолокацією",
-            "address": "за вказаною адресою",
-            "center": "за центром Києва (геолокацію не вказано)",
-        }.get(location.get("source", ""), "")
-        text = "📍 Обрано найближчі магазини" + (f" ({how})" if how else "") + ": " + "; ".join(lines) + "."
-        if location.get("source") == "center":
-            text += " Натисніть «Шукати біля мене», щоб уточнити магазини."
-    else:
-        text = "📍 Не вдалося визначити найближчі магазини — використовуються стандартні каталоги."
-    text += (
-        " Ціни беруться з онлайн-каталогів обраних магазинів; "
-        "офлайн-акції на полиці можуть відрізнятися. "
-        "Для Траш і Велмарт — ціни сайту без прив'язки до магазину."
-    )
-    if location.get("address"):
-        text += f" Введена адреса: <b>{esc(location['address'])}</b>."
-    return f"<div class='location-banner'>{text}</div>"
 
 
 def read_location(params: dict) -> dict:
@@ -515,14 +453,6 @@ def render_card(product: dict) -> str:
         "<span class='tag tag-action'>акція</span>"
         if product.get("on_sale") and not discount else ""
     )
-    channel_html = ""
-    if product.get("on_sale") or discount:
-        channel = product.get("sale_channel") or "онлайн"
-        channel_html = (
-            "<span class='tag tag-channel' "
-            "title='Ціна з онлайн-каталогу; у магазині акція може відрізнятися'>"
-            f"знижка {esc(channel)}</span>"
-        )
 
     insight_html = render_insight(product.get("insight"))
 
@@ -530,8 +460,6 @@ def render_card(product: dict) -> str:
     note_html = f"<div class='price-note'>ℹ️ {esc(note)}</div>" if note else ""
 
     sale = product.get("sale_type", "packed")
-    form = product.get("form", "свіжий")
-    form_label, form_class = FORM_HINTS.get(form, (form, "hint-other"))
 
     weight = product.get("weight") or ""
     weight_html = f"<span class='weight'>{esc(weight)}</span>" if weight else ""
@@ -577,9 +505,7 @@ def render_card(product: dict) -> str:
         <div class="tags">
           <span class="store">{esc(product['store'])}</span>
           <span class="tag {SALE_CLASS.get(sale, 'tag-packed')}">{esc(SALE_LABELS.get(sale, sale))}</span>
-          <span class="hint {form_class}">{esc(form_label)}</span>
           {action_badge}
-          {channel_html}
         </div>
         <div class="name" title="{esc(product['name'])}">{esc(product['name'])}</div>
         <div class="meta">{weight_html}{up_html}</div>
@@ -743,7 +669,6 @@ def render_results_fragment(
         ),
         "errors_html": render_errors_html(errors),
         "more_html": render_more_button(len(shown)),
-        "location_html": location_banner(location),
         "count": len(shown),
     }
 
@@ -887,11 +812,7 @@ def render_page(
             "ми обов'язково розглянемо ваш відгук."
         )
     elif active_tab == "sales":
-        tip_text = (
-            "<b>Акції:</b> показано товари зі знижкою у вибраних магазинах. "
-            "Бейдж «знижка онлайн» означає ціну з онлайн-каталогу — "
-            "офлайн-акція в самому магазині може бути іншою."
-        )
+        tip_text = "<b>Акції:</b> показано товари зі знижкою у вибраних магазинах."
     elif active_tab == "favorites":
         tip_text = (
             "<b>Обране:</b> натисніть ♡ на картці товару, щоб стежити за ціною. "
@@ -899,11 +820,12 @@ def render_page(
             "змінює умову сповіщення."
         )
     else:
-        tip_text = (
-            "<b>Як читати:</b> «на вагу» — ціна за 1 кг, «упаковка» — фасований товар. "
-            "«Знижка онлайн» — ціна з сайту/застосунку, не з полиці. "
-            "Типове сортування — ціна за кг/л."
-        )
+        tip_text = ""
+
+    tip_html = (
+        f"<div class='tip' id='tip-text' data-i18n-html='tip'>{tip_text}</div>"
+        if tip_text else ""
+    )
 
     def tab_url(tab: str) -> str:
         if tab in ("feedback", "favorites"):
@@ -926,12 +848,6 @@ def render_page(
             params["lat"] = loc["lat"]
             params["lon"] = loc["lon"]
         return "/?" + urlencode(params, doseq=True)
-
-    location_banner_html = (
-        ""
-        if active_tab in ("feedback", "favorites")
-        else f"<div id='location-banner'>{location_banner(location)}</div>"
-    )
 
     favorites_panel = f"""
     <section class="favorites-panel" id="favorites-panel">
@@ -1109,12 +1025,6 @@ def render_page(
   .near-btn.is-busy .near-spinner {{ display: inline-block; }}
   @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
   .location-status {{ min-height: 16px; margin-top: 5px; font-size: 12px; color: var(--muted); }}
-  .location-banner {{
-    margin: 14px 0; padding: 11px 14px; border-radius: 14px; font-size: 12.5px;
-    border: 1px solid rgba(124,92,255,.25); background: rgba(124,92,255,.08);
-    color: var(--muted);
-  }}
-  .location-banner b {{ color: var(--text); }}
   textarea {{
     width: 100%; margin-top: 10px; padding: 13px 14px; border-radius: 13px;
     border: 1px solid var(--border); background: var(--surface-2);
@@ -1245,12 +1155,6 @@ def render_page(
   .tag-piece {{ background: rgba(124,92,255,.18); color: #a78bfa; }}
   .tag-packed {{ background: var(--surface-2); color: var(--muted); }}
   .tag-action {{ background: rgba(248,113,113,.16); color: #fca5a5; }}
-  .tag-channel {{ background: rgba(96,165,250,.16); color: #93c5fd; }}
-  .hint {{ font-size: 10.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }}
-  .hint-fresh {{ color: var(--green); border-color: rgba(52,211,153,.3); }}
-  .hint-dried {{ color: #f472b6; border-color: rgba(244,114,182,.3); }}
-  .hint-salted {{ color: #fb923c; border-color: rgba(251,146,60,.3); }}
-  .hint-marinated {{ color: #facc15; border-color: rgba(250,204,21,.3); }}
   .name {{
     margin: 7px 0 5px; font-size: 14px; font-weight: 600; line-height: 1.35;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
@@ -1435,9 +1339,8 @@ def render_page(
     {active_form}
   </header>
 
-  <div class="tip" id="tip-text" data-i18n-html="tip">{tip_text}</div>
+  {tip_html}
 
-  {location_banner_html}
   <div id="summary">{summary}</div>
   <div id="errors">{errors_html}</div>
   {main_content}
@@ -1578,8 +1481,7 @@ def render_page(
       no_sales_hint: 'Спробуйте іншу категорію або виберіть більше магазинів.',
       suggest_product: 'Запропонувати товар',
       recent: 'Нещодавні', popular: 'Популярні',
-      tip_search: '<b>Як читати:</b> «на вагу» — ціна за 1 кг, «упакований» — фасований товар. «Знижка онлайн» — ціна з сайту/застосунку, не з полиці. Типове сортування — ціна за кг/л.',
-      tip_sales: '<b>Акції:</b> показано товари зі знижкою у вибраних магазинах. Бейдж «знижка онлайн» означає ціну з онлайн-каталогу — офлайн-акція в самому магазині може бути іншою.',
+      tip_sales: '<b>Акції:</b> показано товари зі знижкою у вибраних магазинах.',
       tip_favorites: '<b>Обране:</b> натисніть ♡ на картці товару, щоб стежити за ціною. Бот повідомить, коли ціна знизиться. 🔔 на картці в обраному змінює умову сповіщення.',
       tip_feedback: '<b>Маєте пропозицію?</b> Розкажіть про ідею або повідомте про помилку — ми обов\\'язково розглянемо ваш відгук.',
       lang_title: 'Мова / Language'
@@ -1597,8 +1499,7 @@ def render_page(
       no_sales_hint: 'Попробуйте другую категорию или выберите больше магазинов.',
       suggest_product: 'Предложить товар',
       recent: 'Недавние', popular: 'Популярные',
-      tip_search: '<b>Как читать:</b> «на вес» — цена за 1 кг, «упакованный» — фасованный товар. «Скидка онлайн» — цена с сайта/приложения, не с полки. Обычная сортировка — цена за кг/л.',
-      tip_sales: '<b>Акции:</b> показаны товары со скидкой в выбранных магазинах. Бейдж «скидка онлайн» означает цену из онлайн-каталога — офлайн-акция в самом магазине может отличаться.',
+      tip_sales: '<b>Акции:</b> показаны товары со скидкой в выбранных магазинах.',
       tip_favorites: '<b>Избранное:</b> нажмите ♡ на карточке товара, чтобы следить за ценой. Бот сообщит, когда цена снизится. 🔔 на карточке в избранном меняет условие уведомления.',
       tip_feedback: '<b>Есть предложение?</b> Расскажите об идее или сообщите об ошибке — мы обязательно рассмотрим ваш отзыв.',
       lang_title: 'Язык / Language'
@@ -1616,8 +1517,7 @@ def render_page(
       no_sales_hint: 'Try another category or select more stores.',
       suggest_product: 'Suggest a product',
       recent: 'Recent', popular: 'Popular',
-      tip_search: '<b>How to read:</b> “by weight” — price per 1 kg, “packaged” — pre-packed item. “Online discount” — website/app price, not shelf price. Default sort — price per kg/l.',
-      tip_sales: '<b>Deals:</b> discounted items in selected stores. The “online discount” badge means the online catalog price — in-store promo may differ.',
+      tip_sales: '<b>Deals:</b> discounted items in selected stores.',
       tip_favorites: '<b>Favorites:</b> tap ♡ on a product card to track its price. The bot will notify you when the price drops. 🔔 changes the alert condition.',
       tip_feedback: '<b>Have a suggestion?</b> Share an idea or report a bug — we will review your feedback.',
       lang_title: 'Language / Мова'
@@ -1648,11 +1548,10 @@ def render_page(
     }});
     var tip = document.getElementById('tip-text');
     if (tip) {{
-      var tipKey = 'tip_search';
-      if (ACTIVE_TAB === 'sales') tipKey = 'tip_sales';
-      if (ACTIVE_TAB === 'favorites') tipKey = 'tip_favorites';
-      if (ACTIVE_TAB === 'feedback') tipKey = 'tip_feedback';
-      tip.innerHTML = I18N[lang][tipKey] || I18N.uk[tipKey] || tip.innerHTML;
+      var tipKey = 'tip_' + ACTIVE_TAB;
+      if (I18N[lang][tipKey] || I18N.uk[tipKey]) {{
+        tip.innerHTML = I18N[lang][tipKey] || I18N.uk[tipKey];
+      }}
     }}
     var searchInput = document.getElementById('search-input');
     if (searchInput) searchInput.placeholder = I18N[lang].search_placeholder;
@@ -1991,14 +1890,10 @@ def render_page(
     var summary = document.getElementById('summary');
     var errors = document.getElementById('errors');
     var moreWrap = document.getElementById('more-wrap');
-    var locationBanner = document.getElementById('location-banner');
     if (grid) grid.innerHTML = data.html || '';
     if (summary) summary.innerHTML = data.summary_html || '';
     if (errors) errors.innerHTML = data.errors_html || '';
     if (moreWrap) moreWrap.innerHTML = data.more_html || '';
-    if (locationBanner && typeof data.location_html === 'string') {{
-      locationBanner.innerHTML = data.location_html;
-    }}
     bindMoreButton();
     loadFavoriteKeys();
   }}
