@@ -896,6 +896,7 @@ def register_handlers(
             old_price = p.get("old_price")
             url = str(p.get("url") or bot_link)
             image = str(p.get("image") or "")
+            note = str(p.get("price_note") or "")
 
             price_label = _lt(uid, "inline_price", price=price)
             title = f"{name} — {price_label}" if name else price_label
@@ -907,6 +908,8 @@ def register_handlers(
                     )
                 except (TypeError, ValueError):
                     pass
+            if note:
+                desc_parts.append(note)
             description = " · ".join(part for part in desc_parts if part)
 
             lines = [
@@ -925,6 +928,8 @@ def register_handlers(
                 lines.append(
                     _lt(uid, "inline_unit", unit=html.escape(unit))
                 )
+            if note:
+                lines.append(f"ℹ️ {html.escape(note)}")
             lines.append("")
             lines.append(
                 f'<a href="{html.escape(url, quote=True)}">'

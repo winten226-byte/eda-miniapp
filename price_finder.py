@@ -15,7 +15,13 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
+
+try:
+    from zoneinfo import ZoneInfo
+except Exception:  # pragma: no cover
+    ZoneInfo = None  # type: ignore[assignment]
 
 import requests
 from bs4 import BeautifulSoup
@@ -71,6 +77,25 @@ KYIV_CENTER = (50.4501, 30.5234)
 # Ендпоінти, через які сайти віддають список магазинів/найближчий магазин.
 ATB_STORES_URL = "https://www.atbmarket.com/site/getstoresgeo"
 ATB_HOME_URL = "https://www.atbmarket.com/"
+
+# --- Точні ціни АТБ зі сторінок товарів (первинне джерело для АТБ) ---
+# Сторінка товару віддає реальну ціну полиці у JSON-LD (лежить у перших ~7 КБ).
+# Кеш живе до кінця поточних діб за Києвом, щоб не смикати сайт повторно.
+# Ключ — URL товару без query. Значення: (expires_ts, price, old_price).
+_ATB_SITE_CACHE: dict[str, tuple[float, Optional[float], Optional[float]]] = {}
+_ATB_SITE_CACHE_LOCK = threading.Lock()
+# Запобіжник: якщо сайт почав блокувати (403/429/502/таймаути), не довбаємо
+# його певний час і одразу віддаємо резервну ціну з API.
+_ATB_SITE_BLOCKED_UNTIL = 0.0
+_ATB_SITE_BLOCK_LOCK = threading.Lock()
+ATB_SITE_CONNECT_TIMEOUT = 5.0
+ATB_SITE_READ_TIMEOUT = 8.0
+ATB_SITE_MAX_BYTES = 200_000  # JSON-LD ціна приходить у перших ~7 КБ
+ATB_SITE_BLOCK_SECONDS = 600  # 10 хвилин «тиші» після збою
+ATB_SITE_WORKERS = 3
+ATB_SITE_FALLBACK_NOTE = (
+    "Ціна із застосунку АТБ — на полиці може бути вищою (до +10%)"
+)
 VARUS_SHOPS_URL = (
     "https://varus.ua/api/catalog/vue_storefront_catalog_2/tms_shop/_search"
 )
@@ -94,6 +119,8 @@ class Product:
     image: str = ""
     on_sale: bool = False
     sale_channel: str = "онлайн"
+    # Пояснення про джерело ціни (напр. ціна із застосунку мережі).
+    price_note: str = ""
 
     @property
     def unit_price(self) -> tuple[Optional[float], str]:
@@ -774,6 +801,166 @@ def _flatten_atb_items(raw) -> list[dict]:
     return []
 
 
+def _to_float(value) -> Optional[float]:
+    try:
+        if value is None or value == "":
+            return None
+        return float(str(value).replace(",", ".").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _jsonld_atb_price(text: str) -> tuple[Optional[float], Optional[float]]:
+    """Ціна товару з JSON-LD Product на сторінці АТБ."""
+    for match in re.finditer(
+        r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+        text,
+        re.S | re.I,
+    ):
+        raw = match.group(1).strip()
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        nodes = data if isinstance(data, list) else [data]
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            if str(node.get("@type", "")).lower() != "product":
+                continue
+            offers = node.get("offers")
+            if isinstance(offers, list):
+                offers = offers[0] if offers else None
+            if not isinstance(offers, dict):
+                continue
+            price = _to_float(offers.get("price") or offers.get("lowPrice"))
+            if price and price > 0:
+                return price, None
+    return None, None
+
+
+def _atb_page_old_price(text: str) -> Optional[float]:
+    """Стара (перекреслена) ціна з блоку product-price__bottom."""
+    match = re.search(
+        r"product-price__bottom[^>]*>.*?<span>\s*(\d+)\s*\.\s*"
+        r"<span[^>]*>\s*(\d+)\s*</span>",
+        text,
+        re.S | re.I,
+    )
+    if match:
+        return _to_float(f"{match.group(1)}.{match.group(2)}")
+    return None
+
+
+def _atb_site_expiry_ts() -> float:
+    """Позначка часу кінця поточних діб за Києвом (Europe/Kyiv)."""
+    now = datetime.now(timezone.utc)
+    local = now
+    if ZoneInfo is not None:
+        try:
+            local = now.astimezone(ZoneInfo("Europe/Kyiv"))
+        except Exception:
+            local = now
+    end_local = local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    return end_local.timestamp()
+
+
+def _atb_site_cached(url: str) -> tuple[bool, Optional[float], Optional[float]]:
+    now = time.time()
+    with _ATB_SITE_CACHE_LOCK:
+        hit = _ATB_SITE_CACHE.get(url)
+        if hit and now < hit[0]:
+            return True, hit[1], hit[2]
+        if hit:
+            _ATB_SITE_CACHE.pop(url, None)
+    return False, None, None
+
+
+def _atb_site_store(url: str, price: float, old: Optional[float]) -> None:
+    with _ATB_SITE_CACHE_LOCK:
+        _ATB_SITE_CACHE[url] = (_atb_site_expiry_ts(), float(price), old)
+
+
+def _atb_site_trip_breaker() -> None:
+    global _ATB_SITE_BLOCKED_UNTIL
+    with _ATB_SITE_BLOCK_LOCK:
+        _ATB_SITE_BLOCKED_UNTIL = time.time() + ATB_SITE_BLOCK_SECONDS
+
+
+def _atb_site_blocked() -> bool:
+    return time.time() < _ATB_SITE_BLOCKED_UNTIL
+
+
+def _atb_site_fetch_price(url: str) -> tuple[Optional[float], Optional[float]]:
+    """Ціна зі сторінки товару АТБ (обриваємо завантаження після JSON-LD)."""
+    if not url or _atb_site_blocked():
+        return None, None
+    try:
+        with _session().get(
+            url,
+            headers={
+                **HEADERS,
+                "Accept": (
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                ),
+            },
+            timeout=(ATB_SITE_CONNECT_TIMEOUT, ATB_SITE_READ_TIMEOUT),
+            stream=True,
+        ) as resp:
+            if resp.status_code in (403, 429, 502, 503, 504):
+                _atb_site_trip_breaker()
+                return None, None
+            if resp.status_code != 200:
+                return None, None
+            buf = b""
+            for chunk in resp.iter_content(chunk_size=16384):
+                if not chunk:
+                    continue
+                buf += chunk
+                text = buf.decode("utf-8", "ignore")
+                price, _ = _jsonld_atb_price(text)
+                if price is not None:
+                    return price, _atb_page_old_price(text)
+                if len(buf) >= ATB_SITE_MAX_BYTES:
+                    break
+    except requests.RequestException:
+        _atb_site_trip_breaker()
+    return None, None
+
+
+def _enrich_atb_from_site(product: Product) -> None:
+    """Підміняє ціну АТБ на ціну зі сторінки товару; інакше ставить нотатку."""
+    cached, price, old = _atb_site_cached(product.url)
+    if not cached:
+        price, old = _atb_site_fetch_price(product.url)
+        if price is not None:
+            _atb_site_store(product.url, price, old)
+    if price is not None and price > 0:
+        new_price = float(price)
+        new_old = old if (old is not None and old > new_price) else product.old_price
+        if new_old is not None and new_old <= new_price:
+            new_old = None
+        product.price = new_price
+        product.old_price = new_old
+        product.on_sale = bool(new_old)
+        product.price_note = ""
+    else:
+        # Сайт недоступний/заблокований — лишаємо ціну з API й чесно позначаємо.
+        product.price_note = ATB_SITE_FALLBACK_NOTE
+
+
+def _enrich_atb_products(products: list[Product]) -> None:
+    if not products:
+        return
+    if _atb_site_blocked():
+        for product in products:
+            product.price_note = ATB_SITE_FALLBACK_NOTE
+        return
+    workers = max(1, min(ATB_SITE_WORKERS, len(products)))
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        list(executor.map(_enrich_atb_from_site, products))
+
+
 def search_atb(query: str, limit: int, location: dict | None = None) -> list[Product]:
     atb_shop = (location or {}).get("atb") or {}
     params = {
@@ -832,7 +1019,12 @@ def search_atb(query: str, limit: int, location: dict | None = None) -> list[Pro
             if product:
                 products.append(product)
             if len(products) >= limit:
-                return products
+                break
+        if len(products) >= limit:
+            break
+    # Первинне джерело для АТБ — ціна зі сторінки товару. Резерв — ціна з API
+    # (з нотаткою, бо вона може бути на ~10% нижчою за поличну).
+    _enrich_atb_products(products)
     return products
 
 

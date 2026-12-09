@@ -526,6 +526,9 @@ def render_card(product: dict) -> str:
 
     insight_html = render_insight(product.get("insight"))
 
+    note = product.get("price_note") or ""
+    note_html = f"<div class='price-note'>ℹ️ {esc(note)}</div>" if note else ""
+
     sale = product.get("sale_type", "packed")
     form = product.get("form", "свіжий")
     form_label, form_class = FORM_HINTS.get(form, (form, "hint-other"))
@@ -581,6 +584,7 @@ def render_card(product: dict) -> str:
         <div class="name" title="{esc(product['name'])}">{esc(product['name'])}</div>
         <div class="meta">{weight_html}{up_html}</div>
         {insight_html}
+        {note_html}
         <div class="bottom">
           <div class="prices">{price_text(product)}{old_html}{discount_html}</div>
           <div class="actions">
@@ -1272,6 +1276,7 @@ def render_page(
     background: var(--surface-2); font-size: 11.5px; line-height: 1.25;
     min-width: 0; color: var(--muted);
   }}
+  .price-note {{ margin-top: 6px; font-size: 10.5px; line-height: 1.3; color: var(--muted); }}
   .insight .spark {{ flex: 0 0 66px; width: 66px; height: 22px; }}
   .spark {{ display: block; overflow: visible; }}
   .spark polyline {{
