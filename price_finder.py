@@ -80,9 +80,13 @@ ATB_HOME_URL = "https://www.atbmarket.com/"
 
 # --- Точні ціни АТБ зі сторінок товарів (первинне джерело для АТБ) ---
 # Сторінка товару віддає реальну ціну полиці у JSON-LD (лежить у перших ~7 КБ).
+# Ціна залежить від магазину: сайт бере його з cookie nstore_id, тому кеш
+# прив'язаний до пари (URL, id магазину).
 # Кеш живе до кінця поточних діб за Києвом, щоб не смикати сайт повторно.
-# Ключ — URL товару без query. Значення: (expires_ts, price, old_price).
-_ATB_SITE_CACHE: dict[str, tuple[float, Optional[float], Optional[float]]] = {}
+# Значення: (expires_ts, price, old_price).
+_ATB_SITE_CACHE: dict[
+    tuple[str, str], tuple[float, Optional[float], Optional[float]]
+] = {}
 _ATB_SITE_CACHE_LOCK = threading.Lock()
 # Запобіжник: якщо сайт почав блокувати (403/429/502/таймаути), не довбаємо
 # його певний час і одразу віддаємо резервну ціну з API.
@@ -865,20 +869,30 @@ def _atb_site_expiry_ts() -> float:
     return end_local.timestamp()
 
 
-def _atb_site_cached(url: str) -> tuple[bool, Optional[float], Optional[float]]:
+def _atb_site_cache_key(url: str, store_id: Optional[str]) -> tuple[str, str]:
+    return url, str(store_id or "").strip()
+
+
+def _atb_site_cached(
+    url: str, store_id: Optional[str]
+) -> tuple[bool, Optional[float], Optional[float]]:
     now = time.time()
+    key = _atb_site_cache_key(url, store_id)
     with _ATB_SITE_CACHE_LOCK:
-        hit = _ATB_SITE_CACHE.get(url)
+        hit = _ATB_SITE_CACHE.get(key)
         if hit and now < hit[0]:
             return True, hit[1], hit[2]
         if hit:
-            _ATB_SITE_CACHE.pop(url, None)
+            _ATB_SITE_CACHE.pop(key, None)
     return False, None, None
 
 
-def _atb_site_store(url: str, price: float, old: Optional[float]) -> None:
+def _atb_site_store(
+    url: str, store_id: Optional[str], price: float, old: Optional[float]
+) -> None:
+    key = _atb_site_cache_key(url, store_id)
     with _ATB_SITE_CACHE_LOCK:
-        _ATB_SITE_CACHE[url] = (_atb_site_expiry_ts(), float(price), old)
+        _ATB_SITE_CACHE[key] = (_atb_site_expiry_ts(), float(price), old)
 
 
 def _atb_site_trip_breaker() -> None:
@@ -891,10 +905,19 @@ def _atb_site_blocked() -> bool:
     return time.time() < _ATB_SITE_BLOCKED_UNTIL
 
 
-def _atb_site_fetch_price(url: str) -> tuple[Optional[float], Optional[float]]:
-    """Ціна зі сторінки товару АТБ (обриваємо завантаження після JSON-LD)."""
+def _atb_site_fetch_price(
+    url: str, store_id: Optional[str] = None
+) -> tuple[Optional[float], Optional[float]]:
+    """Ціна зі сторінки товару АТБ для конкретного магазину.
+
+    Сайт визначає магазин за cookie nstore_id — без неї віддає ціну
+    магазину за замовчуванням, яка може відрізнятися від найближчого.
+    """
     if not url or _atb_site_blocked():
         return None, None
+    shop_id = str(store_id or "").strip()
+    # Cookie ставимо лише для числового id, щоб не передавати сміття.
+    cookies = {"nstore_id": shop_id} if shop_id.isdigit() else None
     try:
         with _session().get(
             url,
@@ -904,6 +927,7 @@ def _atb_site_fetch_price(url: str) -> tuple[Optional[float], Optional[float]]:
                     "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
                 ),
             },
+            cookies=cookies,
             timeout=(ATB_SITE_CONNECT_TIMEOUT, ATB_SITE_READ_TIMEOUT),
             stream=True,
         ) as resp:
@@ -920,6 +944,9 @@ def _atb_site_fetch_price(url: str) -> tuple[Optional[float], Optional[float]]:
                 text = buf.decode("utf-8", "ignore")
                 price, _ = _jsonld_atb_price(text)
                 if price is not None:
+                    # JSON-LD приходить у перших ~7 КБ. Блок старої ціни лежить
+                    # ~470 КБ нижче, тож стару ціну беремо з API (вона теж
+                    # прив'язана до магазину); тут лише пробуємо, якщо раптом є.
                     return price, _atb_page_old_price(text)
                 if len(buf) >= ATB_SITE_MAX_BYTES:
                     break
@@ -928,13 +955,13 @@ def _atb_site_fetch_price(url: str) -> tuple[Optional[float], Optional[float]]:
     return None, None
 
 
-def _enrich_atb_from_site(product: Product) -> None:
+def _enrich_atb_from_site(product: Product, store_id: Optional[str]) -> None:
     """Підміняє ціну АТБ на ціну зі сторінки товару; інакше ставить нотатку."""
-    cached, price, old = _atb_site_cached(product.url)
+    cached, price, old = _atb_site_cached(product.url, store_id)
     if not cached:
-        price, old = _atb_site_fetch_price(product.url)
+        price, old = _atb_site_fetch_price(product.url, store_id)
         if price is not None:
-            _atb_site_store(product.url, price, old)
+            _atb_site_store(product.url, store_id, price, old)
     if price is not None and price > 0:
         new_price = float(price)
         new_old = old if (old is not None and old > new_price) else product.old_price
@@ -945,20 +972,27 @@ def _enrich_atb_from_site(product: Product) -> None:
         product.on_sale = bool(new_old)
         product.price_note = ""
     else:
-        # Сайт недоступний/заблокований — лишаємо ціну з API й чесно позначаємо.
-        product.price_note = ATB_SITE_FALLBACK_NOTE
+        # Сайт недоступний/заблокований — лишаємо ціну з API. Нотатку показуємо
+        # лише для акційних товарів: для товарів без знижки вона не потрібна.
+        has_discount = bool(product.old_price and product.old_price > product.price)
+        product.price_note = ATB_SITE_FALLBACK_NOTE if has_discount else ""
 
 
-def _enrich_atb_products(products: list[Product]) -> None:
+def _enrich_atb_products(products: list[Product], store_id: Optional[str]) -> None:
     if not products:
         return
     if _atb_site_blocked():
         for product in products:
-            product.price_note = ATB_SITE_FALLBACK_NOTE
+            has_discount = bool(product.old_price and product.old_price > product.price)
+            product.price_note = ATB_SITE_FALLBACK_NOTE if has_discount else ""
         return
     workers = max(1, min(ATB_SITE_WORKERS, len(products)))
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        list(executor.map(_enrich_atb_from_site, products))
+        list(
+            executor.map(
+                lambda product: _enrich_atb_from_site(product, store_id), products
+            )
+        )
 
 
 def search_atb(query: str, limit: int, location: dict | None = None) -> list[Product]:
@@ -1022,9 +1056,10 @@ def search_atb(query: str, limit: int, location: dict | None = None) -> list[Pro
                 break
         if len(products) >= limit:
             break
-    # Первинне джерело для АТБ — ціна зі сторінки товару. Резерв — ціна з API
-    # (з нотаткою, бо вона може бути на ~10% нижчою за поличну).
-    _enrich_atb_products(products)
+    # Первинне джерело для АТБ — ціна зі сторінки товару для того ж магазину,
+    # що й у API. Резерв — ціна з API (з нотаткою лише для акційних товарів).
+    atb_store_id = str(atb_shop.get("id") or "").strip() or None
+    _enrich_atb_products(products, atb_store_id)
     return products
 
 
