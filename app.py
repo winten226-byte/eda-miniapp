@@ -435,16 +435,6 @@ def render_alert_button(product: dict) -> str:
 
 
 def render_card(product: dict) -> str:
-    unit_price = product.get("unit_price")
-    if unit_price is not None:
-        up_html = (
-            "<span class='unit'>"
-            f"{unit_price:.2f} {esc(product.get('unit_label'))}"
-            "</span>"
-        )
-    else:
-        up_html = "<span class='unit unit-muted'>ціна за кг не вказана</span>"
-
     old = product.get("old_price")
     old_html = f"<span class='old'>{old:.2f} грн</span>" if old is not None else ""
     discount = product.get("discount_percent") or 0
@@ -463,6 +453,7 @@ def render_card(product: dict) -> str:
 
     weight = product.get("weight") or ""
     weight_html = f"<span class='weight'>{esc(weight)}</span>" if weight else ""
+    meta_html = f'<div class="meta">{weight_html}</div>' if weight_html else ""
 
     image = product.get("image") or ""
     if image:
@@ -508,7 +499,7 @@ def render_card(product: dict) -> str:
           {action_badge}
         </div>
         <div class="name" title="{esc(product['name'])}">{esc(product['name'])}</div>
-        <div class="meta">{weight_html}{up_html}</div>
+        {meta_html}
         {insight_html}
         {note_html}
         <div class="bottom">
@@ -1071,7 +1062,7 @@ def render_page(
   body.sheet-open {{ overflow: hidden; }}
   .summary {{ margin: 4px 2px 12px; color: var(--muted); font-size: 13px; }}
   .summary b {{ color: var(--green); }}
-  .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }}
+  .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 12px; min-width: 0; }}
   .suggest {{
     display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px;
   }}
@@ -1129,6 +1120,7 @@ def render_page(
     display: flex; gap: 12px; padding: 12px; min-height: 140px;
     border: 1px solid var(--border); border-radius: var(--radius);
     background: var(--surface);
+    min-width: 0; max-width: 100%; overflow: hidden;
   }}
   .card[hidden] {{ display: none; }}
   .thumb {{
@@ -1158,15 +1150,15 @@ def render_page(
   .name {{
     margin: 7px 0 5px; font-size: 14px; font-weight: 600; line-height: 1.35;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    overflow-wrap: anywhere; word-break: break-word;
   }}
-  .meta {{ display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: var(--muted); }}
-  .unit {{ color: var(--green); font-weight: 700; }}
-  .unit-muted {{ color: var(--muted); }}
+  .meta {{ display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 11.5px; color: var(--muted); min-width: 0; }}
   .bottom {{
-    margin-top: auto; padding-top: 8px; display: flex; align-items: flex-end;
-    justify-content: space-between; gap: 8px;
+    margin-top: auto; padding-top: 8px; display: flex; flex-wrap: wrap;
+    align-items: flex-end; justify-content: space-between; gap: 4px 8px;
+    min-width: 0;
   }}
-  .prices {{ display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }}
+  .prices {{ display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; min-width: 0; }}
   .price {{ font-size: 20px; font-weight: 800; }}
   .price small {{ font-size: 11px; font-weight: 600; color: var(--muted); }}
   .old {{ font-size: 12px; color: var(--muted); text-decoration: line-through; }}
@@ -1178,17 +1170,18 @@ def render_page(
     display: flex; align-items: center; gap: 8px; margin-top: 7px;
     padding: 5px 9px; border-radius: 12px; border: 1px solid var(--border);
     background: var(--surface-2); font-size: 11.5px; line-height: 1.25;
-    min-width: 0; color: var(--muted);
+    min-width: 0; max-width: 100%; color: var(--muted);
   }}
-  .price-note {{ margin-top: 6px; font-size: 10.5px; line-height: 1.3; color: var(--muted); }}
-  .insight .spark {{ flex: 0 0 66px; width: 66px; height: 22px; }}
-  .spark {{ display: block; overflow: visible; }}
+  .price-note {{ margin-top: 6px; font-size: 10.5px; line-height: 1.3; color: var(--muted); overflow-wrap: anywhere; }}
+  .insight .spark {{ flex: 0 0 66px; width: 66px; max-width: 66px; height: 22px; min-width: 0; }}
+  .spark {{ display: block; overflow: hidden; }}
   .spark polyline {{
     fill: none; stroke: currentColor; stroke-width: 1.8;
     stroke-linecap: round; stroke-linejoin: round;
   }}
   .insight-text {{
-    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: 1 1 auto; min-width: 0;
+    overflow-wrap: anywhere; word-break: break-word; white-space: normal;
   }}
   .insight-text b {{ color: var(--text); font-weight: 800; }}
   .insight-note {{ color: var(--muted); font-weight: 500; }}
@@ -1316,6 +1309,17 @@ def render_page(
     .grid {{ grid-template-columns: 1fr; }}
     .select {{ flex: 1 1 100%; }}
     .submit {{ width: 100%; padding: 14px; }}
+  }}
+  @media (max-width: 380px) {{
+    .shell {{ padding: 0 12px; }}
+    .card {{ gap: 9px; padding: 9px; }}
+    .thumb {{ flex: 0 0 76px; height: 96px; }}
+    .name {{ font-size: 13px; }}
+    .insight {{ gap: 6px; padding: 5px 7px; }}
+    .insight .spark {{ flex: 0 0 48px; width: 48px; max-width: 48px; }}
+    .price {{ font-size: 18px; }}
+    .actions {{ gap: 4px; }}
+    .fav-btn, .alert-btn, .share-btn, .go {{ width: 30px; height: 30px; }}
   }}
 </style>
 </head>
