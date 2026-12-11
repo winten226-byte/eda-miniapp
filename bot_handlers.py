@@ -77,30 +77,66 @@ class Feedback(StatesGroup):
     text = State()
 
 
-def build_inline_kb(url: str) -> InlineKeyboardMarkup:
+BTN = {
+    "uk": {
+        "open": "🚀 Відкрити",
+        "leave_feedback": "💬 Залишити відгук",
+        "info": "ℹ️ Інформація",
+        "feedback": "💬 Відгук",
+        "location": "📍 Моє місце",
+        "cancel": "❌ Скасувати",
+    },
+    "ru": {
+        "open": "🚀 Открыть",
+        "leave_feedback": "💬 Оставить отзыв",
+        "info": "ℹ️ Информация",
+        "feedback": "💬 Отзыв",
+        "location": "📍 Моё место",
+        "cancel": "❌ Отменить",
+    },
+    "en": {
+        "open": "🚀 Open",
+        "leave_feedback": "💬 Leave feedback",
+        "info": "ℹ️ Information",
+        "feedback": "💬 Feedback",
+        "location": "📍 My location",
+        "cancel": "❌ Cancel",
+    },
+}
+
+
+def _btn(lang: str, key: str) -> str:
+    return BTN.get(lang, BTN["uk"]).get(key) or BTN["uk"][key]
+
+
+def _btn_texts(key: str) -> list[str]:
+    return [v[key] for v in BTN.values() if key in v]
+
+
+def build_inline_kb(url: str, lang: str = "uk") -> InlineKeyboardMarkup:
     """Інлайн-кнопки під повідомленням із картинкою."""
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="🚀 Відкрити", web_app=WebAppInfo(url=url))],
-            [InlineKeyboardButton(text="💬 Залишити відгук", callback_data="feedback")],
+            [InlineKeyboardButton(text=_btn(lang, "open"), web_app=WebAppInfo(url=url))],
+            [InlineKeyboardButton(text=_btn(lang, "leave_feedback"), callback_data="feedback")],
         ]
     )
 
 
-def build_reply_kb(url: str = "") -> ReplyKeyboardMarkup:
+def build_reply_kb(url: str = "", lang: str = "uk") -> ReplyKeyboardMarkup:
     """Постійні кнопки під полем вводу."""
     rows: list[list[KeyboardButton]] = [
-        [KeyboardButton(text="ℹ️ Інформація"), KeyboardButton(text="💬 Відгук")],
-        [KeyboardButton(text="📍 Моє місце", request_location=True)],
+        [KeyboardButton(text=_btn(lang, "info")), KeyboardButton(text=_btn(lang, "feedback"))],
+        [KeyboardButton(text=_btn(lang, "location"), request_location=True)],
     ]
     if url:
-        rows.append([KeyboardButton(text="🚀 Відкрити", web_app=WebAppInfo(url=url))])
+        rows.append([KeyboardButton(text=_btn(lang, "open"), web_app=WebAppInfo(url=url))])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
-def build_cancel_kb() -> ReplyKeyboardMarkup:
+def build_cancel_kb(lang: str = "uk") -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="❌ Скасувати")]],
+        keyboard=[[KeyboardButton(text=_btn(lang, "cancel"))]],
         resize_keyboard=True,
         one_time_keyboard=True,
     )
@@ -201,36 +237,79 @@ def format_history(overview: dict) -> str:
     )
 
 
-def format_alerts(items: list[dict], enabled: bool = True) -> str:
+ALERTS_I18N = {
+    "uk": {
+        "title": "⭐ <b>Обране та сповіщення</b>",
+        "on": "Сповіщення: <b>увімкнено</b>",
+        "off": "Сповіщення: <b>вимкнено</b>",
+        "count": "Товарів: <b>{count}</b>",
+        "shop": "магазин",
+        "product": "Товар",
+        "target": ", ціль {price:.2f} грн",
+        "percent": ", від {percent:.0f}%",
+        "more": "… і ще {count}",
+        "manage": "Керування: <code>/alerts on</code>, <code>/alerts off</code>, <code>/alerts clear</code>.",
+        "add_hint": "Додавайте товари сердечком у вкладці «Обране» Mini App.",
+        "modes": {"any": "будь-яке зниження", "target": "цільова ціна", "percent": "мінімальна знижка"},
+    },
+    "ru": {
+        "title": "⭐ <b>Избранное и уведомления</b>",
+        "on": "Уведомления: <b>включены</b>",
+        "off": "Уведомления: <b>выключены</b>",
+        "count": "Товаров: <b>{count}</b>",
+        "shop": "магазин",
+        "product": "Товар",
+        "target": ", цель {price:.2f} грн",
+        "percent": ", от {percent:.0f}%",
+        "more": "… и ещё {count}",
+        "manage": "Управление: <code>/alerts on</code>, <code>/alerts off</code>, <code>/alerts clear</code>.",
+        "add_hint": "Добавляйте товары сердечком во вкладке «Избранное» Mini App.",
+        "modes": {"any": "любое снижение", "target": "целевая цена", "percent": "минимальная скидка"},
+    },
+    "en": {
+        "title": "⭐ <b>Favorites and alerts</b>",
+        "on": "Alerts: <b>enabled</b>",
+        "off": "Alerts: <b>disabled</b>",
+        "count": "Products: <b>{count}</b>",
+        "shop": "store",
+        "product": "Product",
+        "target": ", target {price:.2f} UAH",
+        "percent": ", from {percent:.0f}%",
+        "more": "… and {count} more",
+        "manage": "Manage: <code>/alerts on</code>, <code>/alerts off</code>, <code>/alerts clear</code>.",
+        "add_hint": "Add products with the heart icon in the Favorites tab of the Mini App.",
+        "modes": {"any": "any price drop", "target": "target price", "percent": "minimum discount"},
+    },
+}
+
+
+def format_alerts(items: list[dict], enabled: bool = True, lang: str = "uk") -> str:
     """Список обраного для користувацької команди /alerts."""
+    t = ALERTS_I18N.get(lang, ALERTS_I18N["uk"])
     lines = [
-        "⭐ <b>Обране та сповіщення</b>",
+        t["title"],
         "",
-        f"Сповіщення: <b>{'увімкнено' if enabled else 'вимкнено'}</b>",
-        f"Товарів: <b>{len(items)}</b>",
+        t["on"] if enabled else t["off"],
+        t["count"].format(count=len(items)),
         "",
     ]
     for item in items[:20]:
-        name = html.escape(str(item.get("name") or "Товар"))
+        name = html.escape(str(item.get("name") or t["product"]))
         store = html.escape(str(item.get("store") or ""))
         price = float(item.get("price") or 0)
         mode_key = str(item.get("alert_mode") or "any")
-        mode = ALERT_LABELS.get(mode_key, "будь-яке зниження")
+        mode = t["modes"].get(mode_key, t["modes"]["any"])
         detail = ""
         if mode_key == "target" and item.get("target_price"):
-            detail = f", ціль {float(item['target_price']):.2f} грн"
+            detail = t["target"].format(price=float(item["target_price"]))
         elif mode_key == "percent" and item.get("alert_percent"):
-            detail = f", від {float(item['alert_percent']):.0f}%"
-        lines.append(f"• <b>{name}</b> — {store or 'магазин'}")
-        lines.append(f"  {price:.2f} грн · {mode}{detail}")
+            detail = t["percent"].format(percent=float(item["alert_percent"]))
+        currency = "UAH" if lang == "en" else "грн"
+        lines.append(f"• <b>{name}</b> — {store or t['shop']}")
+        lines.append(f"  {price:.2f} {currency} · {mode}{detail}")
     if len(items) > 20:
-        lines.append(f"… і ще {len(items) - 20}")
-    lines += [
-        "",
-        "Керування: <code>/alerts on</code>, <code>/alerts off</code>, "
-        "<code>/alerts clear</code>.",
-        "Додавайте товари сердечком у вкладці «Обране» Mini App.",
-    ]
+        lines.append(t["more"].format(count=len(items) - 20))
+    lines += ["", t["manage"], t["add_hint"]]
     return "\n".join(lines)
 
 
@@ -284,7 +363,7 @@ def register_handlers(
         # Реплай-клавіатуру показуємо окремим повідомленням — вона з'явиться завжди.
         await message.answer(
             _lt(uid, "start_reply"),
-            reply_markup=build_reply_kb(url),
+            reply_markup=build_reply_kb(url, _lang(uid)),
         )
 
         if not url:
@@ -302,39 +381,39 @@ def register_handlers(
                 await message.answer_photo(
                     photo=photo,  # type: ignore[arg-type]
                     caption=_lt(uid, "start_caption"),
-                    reply_markup=build_inline_kb(url),
+                    reply_markup=build_inline_kb(url, _lang(uid)),
                 )
             else:
-                await message.answer(_lt(uid, "start_caption"), reply_markup=build_inline_kb(url))
+                await message.answer(_lt(uid, "start_caption"), reply_markup=build_inline_kb(url, _lang(uid)))
         except Exception as exc:  # noqa: BLE001 — кнопки мають залишитися без фото
             print(f"[start] Не вдалося надіслати фото: {exc}", flush=True)
             await message.answer(
-                _lt(uid, "start_caption") + "\n\n(фото тимчасово недоступне)",
-                reply_markup=build_inline_kb(url),
+                _lt(uid, "start_caption") + "\n\n" + _lt(uid, "photo_unavailable"),
+                reply_markup=build_inline_kb(url, _lang(uid)),
             )
 
     @dp.message(Command("info"))
-    @dp.message(F.text == "ℹ️ Інформація")
+    @dp.message(F.text.in_(_btn_texts("info")))
     async def cmd_info(message: Message) -> None:
         stats.touch(message.from_user, "info")
         await message.answer(
             _lt(message.from_user.id, "info_text"),
-            reply_markup=build_reply_kb(get_url()),
+            reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
         )
 
     @dp.message(Command("app"))
-    @dp.message(F.text == "🚀 Відкрити")
+    @dp.message(F.text.in_(_btn_texts("open")))
     async def cmd_app(message: Message) -> None:
         uid = str(message.from_user.id)
         url = get_url()
         if not url:
             await message.answer(
                 _lt(uid, "app_no_url"),
-                reply_markup=build_reply_kb(),
+                reply_markup=build_reply_kb(lang=_lang(message.from_user.id)),
             )
             return
         stats.touch(message.from_user, "app")
-        await message.answer(_lt(uid, "app_launch"), reply_markup=build_inline_kb(url))
+        await message.answer(_lt(uid, "app_launch"), reply_markup=build_inline_kb(url, _lang(uid)))
 
     @dp.message(F.location)
     async def cmd_location(message: Message) -> None:
@@ -348,12 +427,13 @@ def register_handlers(
             print(f"[location] Не вдалося визначити магазини: {exc}", flush=True)
             location = {}
 
-        text = (
-            "📍 Геолокацію збережено. "
-            "Найближчі магазини враховано в Mini App."
-        )
+        text = _lt(message.from_user.id, "location_saved")
         url = get_url()
-        markup = build_inline_kb(url) if url else build_reply_kb()
+        markup = (
+            build_inline_kb(url, _lang(message.from_user.id))
+            if url
+            else build_reply_kb(lang=_lang(message.from_user.id))
+        )
         await message.answer(text, parse_mode="HTML", reply_markup=markup)
 
     @dp.message(Command("seturl"))
@@ -367,7 +447,7 @@ def register_handlers(
                 "Вкажіть коректне HTTPS-посилання:\n"
                 "<code>/seturl https://example.lhr.life</code>",
                 parse_mode="HTML",
-                reply_markup=build_reply_kb(get_url()),
+                reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
             )
             return
         new_url = parts[1].strip().rstrip("/")
@@ -379,7 +459,7 @@ def register_handlers(
             "На безплатному Render цей файл зникне після перезапуску — "
             "для постійної зміни оновіть <code>WEBAPP_URL</code> у налаштуваннях сервісу.",
             parse_mode="HTML",
-            reply_markup=build_inline_kb(new_url),
+            reply_markup=build_inline_kb(new_url, _lang(message.from_user.id)),
         )
 
     @dp.message(Command("reseturl"))
@@ -391,7 +471,7 @@ def register_handlers(
         await message.answer(
             "Перевизначення знято. Знову використовується WEBAPP_URL "
             "або tunnel_url.txt.",
-            reply_markup=build_reply_kb(get_url()),
+            reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
         )
 
     @dp.message(Command("stats"))
@@ -409,7 +489,7 @@ def register_handlers(
         await message.answer(
             format_summary(stats.summary()),
             parse_mode="HTML",
-            reply_markup=build_reply_kb(get_url()),
+            reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
         )
 
     @dp.message(Command("history"))
@@ -422,18 +502,28 @@ def register_handlers(
             await message.answer(
                 "Історія цін ще не збиралася. Перевірте HISTORY_ENABLED "
                 "у worker'і бота.",
-                reply_markup=build_reply_kb(get_url()),
+                reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
             )
             return
         await message.answer(
             format_history(overview),
             parse_mode="HTML",
-            reply_markup=build_reply_kb(get_url()),
+            reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
         )
 
     LANG_NAMES = {"uk": "Українська", "ru": "Русский", "en": "English"}
     LANG_TEXTS = {
         "uk": {
+            "alerts_save_failed": 'Не вдалося зберегти налаштування. Спробуйте пізніше.',
+            "alerts_on": '🔔 Сповіщення про зниження ціни увімкнено.',
+            "alerts_off": '🔕 Сповіщення про зниження ціни вимкнено.',
+            "alerts_cleared": '🧹 Прибрано з обраного: <b>{removed}</b>.',
+            "alerts_empty": '⭐ У вас ще немає обраного.\n\nВідкрийте Mini App, знайдіть товар і натисніть ♡ на картці — тоді бот повідомить, коли ціна знизиться.\n\nКоманди: <code>/alerts on</code>, <code>/alerts off</code>, <code>/alerts clear</code>.',
+            "photo_unavailable": '(фото тимчасово недоступне)',
+            "location_saved": '📍 Геолокацію збережено. Найближчі магазини враховано в Mini App.',
+            "fallback_open": 'Натисніть «Відкрити», щоб запустити Mini App:',
+            "fallback_seturl": 'Введіть /start або задайте посилання через /seturl.',
+            "unsupported_language": 'Ця мова не підтримується.',
             "choose": "🌐 Оберіть мову бота:",
             "saved": "✅ Мову збережено: <b>{name}</b>",
             "start_caption": "🛒 Знаходьте найвигідніші продукти у Сільпо, АТБ, Варус, Новус, Траш і Велмарт.\n\nНатисни «Відкрити», щоб запустити Mini App 👇",
@@ -469,6 +559,16 @@ def register_handlers(
             "inline_empty_msg": "🔎 Не вдалося швидко знайти «{query}». Спробуйте відкрити бота: {link}"
         },
         "ru": {
+            "alerts_save_failed": 'Не удалось сохранить настройки. Попробуйте позже.',
+            "alerts_on": '🔔 Уведомления о снижении цены включены.',
+            "alerts_off": '🔕 Уведомления о снижении цены выключены.',
+            "alerts_cleared": '🧹 Удалено из избранного: <b>{removed}</b>.',
+            "alerts_empty": '⭐ У вас пока нет избранного.\n\nОткройте Mini App, найдите товар и нажмите ♡ на карточке — тогда бот сообщит, когда цена снизится.\n\nКоманды: <code>/alerts on</code>, <code>/alerts off</code>, <code>/alerts clear</code>.',
+            "photo_unavailable": '(фото временно недоступно)',
+            "location_saved": '📍 Геолокация сохранена. Ближайшие магазины учтены в Mini App.',
+            "fallback_open": 'Нажмите «Открыть», чтобы запустить Mini App:',
+            "fallback_seturl": 'Введите /start или задайте ссылку через /seturl.',
+            "unsupported_language": 'Этот язык не поддерживается.',
             "choose": "🌐 Выберите язык бота:",
             "saved": "✅ Язык сохранён: <b>{name}</b>",
             "start_caption": "🛒 Находите самые выгодные продукты в Сильпо, АТБ, Варус, Новус, Траш и Велмарт.\n\nНажмите «Открыть», чтобы запустить Mini App 👇",
@@ -504,6 +604,16 @@ def register_handlers(
             "inline_empty_msg": "🔎 Не удалось быстро найти «{query}». Попробуйте открыть бота: {link}"
         },
         "en": {
+            "alerts_save_failed": 'Could not save the settings. Please try again later.',
+            "alerts_on": '🔔 Price-drop alerts enabled.',
+            "alerts_off": '🔕 Price-drop alerts disabled.',
+            "alerts_cleared": '🧹 Removed from favorites: <b>{removed}</b>.',
+            "alerts_empty": '⭐ You have no favorites yet.\n\nOpen the Mini App, find a product and tap ♡ on its card — the bot will then notify you when the price drops.\n\nCommands: <code>/alerts on</code>, <code>/alerts off</code>, <code>/alerts clear</code>.',
+            "photo_unavailable": '(photo temporarily unavailable)',
+            "location_saved": '📍 Location saved. The nearest stores are now used in the Mini App.',
+            "fallback_open": 'Tap “Open” to launch the Mini App:',
+            "fallback_seturl": 'Send /start or set the link with /seturl.',
+            "unsupported_language": 'This language is not supported.',
             "choose": "🌐 Choose bot language:",
             "saved": "✅ Language saved: <b>{name}</b>",
             "start_caption": "🛒 Find the best-value groceries at Silpo, ATB, Varus, Novus, Thrash and Velmart.\n\nTap “Open” to launch the Mini App 👇",
@@ -588,7 +698,7 @@ def register_handlers(
         uid = str(callback.from_user.id)
         lang = (callback.data or "").split(":", 1)[1].strip().lower()
         if lang not in LANG_NAMES:
-            await callback.answer("Unsupported language", show_alert=True)
+            await callback.answer(_lt(uid, "unsupported_language"), show_alert=True)
             return
         stats.set_user_settings(uid, language=lang)
         await callback.answer(LANG_NAMES[lang])
@@ -608,7 +718,7 @@ def register_handlers(
         if not username:
             await message.answer(
                 _lt(uid, "invite_error"),
-                reply_markup=build_reply_kb(get_url()),
+                reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
             )
             return
         link = f"https://t.me/{username}?start=ref_{uid}"
@@ -645,43 +755,37 @@ def register_handlers(
             saved = favorites.set_enabled(user_id, sub == "on")
             if not saved:
                 await message.answer(
-                    "Не вдалося зберегти налаштування. Спробуйте пізніше.",
-                    reply_markup=build_reply_kb(get_url()),
+                    _lt(message.from_user.id, "alerts_save_failed"),
+                    reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
                 )
                 return
             await message.answer(
-                "🔔 Сповіщення про зниження ціни увімкнено."
-                if sub == "on"
-                else "🔕 Сповіщення про зниження ціни вимкнено.",
-                reply_markup=build_reply_kb(get_url()),
+                _lt(message.from_user.id, "alerts_on" if sub == "on" else "alerts_off"),
+                reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
             )
             return
         if sub in ("clear", "reset"):
             removed = favorites.clear(user_id)
             await message.answer(
-                f"Прибрано з обраного: <b>{removed}</b>.",
+                _lt(message.from_user.id, "alerts_cleared", removed=removed),
                 parse_mode="HTML",
-                reply_markup=build_reply_kb(get_url()),
+                reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
             )
             return
         items = favorites.list(user_id)
         if not items:
             await message.answer(
-                "⭐ У вас ще немає обраного.\n\n"
-                "Відкрийте Mini App, знайдіть товар і натисніть ♡ на картці — "
-                "тоді бот повідомить, коли ціна знизиться.\n\n"
-                "Команди: <code>/alerts on</code>, <code>/alerts off</code>, "
-                "<code>/alerts clear</code>.",
+                _lt(message.from_user.id, "alerts_empty"),
                 parse_mode="HTML",
-                reply_markup=build_inline_kb(get_url())
+                reply_markup=build_inline_kb(get_url(), _lang(message.from_user.id))
                 if get_url()
-                else build_reply_kb(),
+                else build_reply_kb(lang=_lang(message.from_user.id)),
             )
             return
         await message.answer(
-            format_alerts(items, favorites.enabled(user_id)),
+            format_alerts(items, favorites.enabled(user_id), _lang(user_id)),
             parse_mode="HTML",
-            reply_markup=build_reply_kb(get_url()),
+            reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
         )
 
     @dp.message(Command("feedbacks"))
@@ -735,12 +839,12 @@ def register_handlers(
             await callback.message.answer(text, parse_mode="HTML", reply_markup=markup)
 
     @dp.message(Command("feedback"))
-    @dp.message(F.text == "💬 Відгук")
+    @dp.message(F.text.in_(_btn_texts("feedback")))
     async def feedback_start(message: Message, state: FSMContext) -> None:
         await state.set_state(Feedback.text)
         await message.answer(
             _lt(message.from_user.id, "feedback_prompt"),
-            reply_markup=build_cancel_kb(),
+            reply_markup=build_cancel_kb(_lang(message.from_user.id)),
         )
 
     @dp.callback_query(F.data == "feedback")
@@ -750,16 +854,16 @@ def register_handlers(
         if callback.message:
             await callback.message.answer(
                 _lt(callback.from_user.id, "feedback_prompt_short"),
-                reply_markup=build_cancel_kb(),
+                reply_markup=build_cancel_kb(_lang(callback.from_user.id)),
             )
 
     @dp.message(Command("cancel"))
-    @dp.message(F.text == "❌ Скасувати")
+    @dp.message(F.text.in_(_btn_texts("cancel")))
     async def cmd_cancel(message: Message, state: FSMContext) -> None:
         await state.clear()
         await message.answer(
             _lt(message.from_user.id, "feedback_cancel"),
-            reply_markup=build_reply_kb(get_url()),
+            reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
         )
 
     @dp.message(Feedback.text)
@@ -773,7 +877,7 @@ def register_handlers(
         await state.clear()
         await message.answer(
             _lt(message.from_user.id, "feedback_thanks"),
-            reply_markup=build_reply_kb(get_url()),
+            reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
         )
 
     @dp.message(F.web_app_data)
@@ -806,7 +910,7 @@ def register_handlers(
         await save_feedback(message.from_user, category, text, stats, bot)
         await message.answer(
             _lt(message.from_user.id, "feedback_thanks_webapp"),
-            reply_markup=build_reply_kb(get_url()),
+            reply_markup=build_reply_kb(get_url(), _lang(message.from_user.id)),
         )
 
     @dp.inline_query()
@@ -944,13 +1048,13 @@ def register_handlers(
         url = get_url()
         if url:
             await message.answer(
-                "Натисніть «Відкрити», щоб запустити Mini App:",
-                reply_markup=build_inline_kb(url),
+                _lt(message.from_user.id, "fallback_open"),
+                reply_markup=build_inline_kb(url, _lang(message.from_user.id)),
             )
         else:
             await message.answer(
-                "Введіть /start або задайте посилання через /seturl.",
-                reply_markup=build_reply_kb(),
+                _lt(message.from_user.id, "fallback_seturl"),
+                reply_markup=build_reply_kb(lang=_lang(message.from_user.id)),
             )
 
 

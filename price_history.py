@@ -171,42 +171,70 @@ def build_insight(
     is_min = value <= minimum + 0.005
     is_max = value >= maximum - 0.005
     vs_median = round((median - value) / median * 100, 1) if median > 0 else 0.0
-    window = _window_label(float(stats.get("span_days") or 0), days)
+    span_days = float(stats.get("span_days") or 0)
+    window = _window_label(span_days, days)
+    window_days = (
+        max(1, days) if span_days >= max(1, days) - 1 else max(2, int(round(span_days)))
+    )
 
+    note_key = "near_min"
+    note_value: float | None = None
     if is_min or score >= 78:
         verdict = "buy"
         label = "Купувати зараз"
         if is_min:
+            note_key = "min"
             note = f"мінімум за {window}"
         elif vs_median >= 1:
+            note_key = "below"
+            note_value = round(vs_median)
             note = f"на {vs_median:.0f}% нижче звичної"
         else:
+            note_key = "near_min"
             note = "близько до мінімуму"
     elif score >= 55:
         verdict = "good"
         label = "Гарна ціна"
         if vs_median >= 1:
+            note_key = "below"
+            note_value = round(vs_median)
             note = f"на {vs_median:.0f}% нижче звичної"
         else:
+            note_key = "lower_mid"
             note = "нижче середини діапазону"
     elif is_max or score <= 25:
         verdict = "wait"
         label = "Можна зачекати"
         if is_max:
+            note_key = "max"
             note = f"максимум за {window}"
         elif vs_median <= -1:
+            note_key = "above"
+            note_value = abs(round(vs_median))
             note = f"на {abs(vs_median):.0f}% вище звичної"
         else:
+            note_key = "upper_mid"
             note = "вище середини діапазону"
     else:
         verdict = "neutral"
         label = "Звична ціна"
+        note_key = "avg"
+        note_value = round(median, 2)
         note = f"середня {median:.2f} грн"
 
     return {
         "verdict": verdict,
         "label": label,
         "note": note,
+        "i18n": {
+            "label": verdict,
+            "note": note_key,
+            "value": note_value,
+            "window_days": window_days,
+            "min": round(minimum, 2),
+            "median": round(median, 2),
+            "max": round(maximum, 2),
+        },
         "score": score,
         "current": round(value, 2),
         "min": minimum,

@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from price_finder import (
+    ATB_SITE_FALLBACK_NOTE,
     SALE_CATEGORIES,
     STORES,
     find_products,
@@ -32,6 +33,7 @@ from price_finder import (
 )
 from price_history import PriceHistory, build_insight, product_key
 from favorites import ALERT_MODES, FAVORITE_LIMIT, FavoriteStore
+from product_details import get_product_details
 from stats_store import StatsStore, parse_admin_ids
 from telegram_auth import validate_init_data
 
@@ -236,12 +238,13 @@ def location_controls(location: dict | None) -> str:
     address_value = (loc.get("address") or "") if source == "address" else ""
     button_class = "near-btn is-active" if active else "near-btn"
     label = "Шукаємо біля вас" if active else "Шукати біля мене"
+    label_key = "near_active" if active else "near_idle"
     icon = "🟢" if active else "📍"
     return f"""
       <div class="near-row">
         <button class="{button_class}" type="button" id="near-btn">
           <span class="near-ico">{icon}</span>
-          <span class="near-text">{label}</span>
+          <span class="near-text" data-i18n="{label_key}">{label}</span>
           <span class="near-spinner" aria-hidden="true"></span>
         </button>
         <input type="hidden" name="address" value="{esc(address_value)}">
@@ -273,8 +276,8 @@ def read_location(params: dict) -> dict:
 
 def price_text(product: dict) -> str:
     if product.get("price_unit") == "кг":
-        return f"{product['price']:.2f} <small>грн/кг</small>"
-    return f"{product['price']:.2f} <small>грн</small>"
+        return f"{product['price']:.2f} <small data-i18n='cur_kg'>грн/кг</small>"
+    return f"{product['price']:.2f} <small data-i18n='cur'>грн</small>"
 
 
 def sparkline(points: list[dict] | None, width: float = 66, height: float = 22) -> str:
@@ -314,13 +317,26 @@ def render_insight(insight: dict | None) -> str:
     verdict = str(insight.get("verdict") or "neutral")
     if verdict not in ("buy", "good", "wait", "neutral"):
         verdict = "neutral"
+    i18n = insight.get("i18n") if isinstance(insight.get("i18n"), dict) else {}
     label = esc(insight.get("label") or "")
     note = esc(insight.get("note") or "")
     title = esc(insight.get("title") or label)
     spark = sparkline(insight.get("points"))
     note_html = f"<span class='insight-note'> · {note}</span>" if note else ""
+    note_value = i18n.get("value")
+    note_value_attr = "" if note_value is None else f"{float(note_value):g}"
+    min_v = i18n.get("min")
+    max_v = i18n.get("max")
+    median_v = i18n.get("median")
     return (
-        f"<div class='insight insight-{verdict}' title='{title}'>"
+        f"<div class='insight insight-{verdict}' title='{title}' "
+        f"data-insight data-label-key='insight_{esc(i18n.get('label') or verdict)}' "
+        f"data-note-key='insight_note_{esc(i18n.get('note') or 'near_min')}' "
+        f"data-note-value='{esc(note_value_attr)}' "
+        f"data-window='{esc(i18n.get('window_days') or '')}' "
+        f"data-min='{esc('' if min_v is None else f'{float(min_v):g}')}' "
+        f"data-median='{esc('' if median_v is None else f'{float(median_v):g}')}' "
+        f"data-max='{esc('' if max_v is None else f'{float(max_v):g}')}'>"
         f"{spark}<span class='insight-text'><b>{label}</b>{note_html}</span>"
         "</div>"
     )
@@ -350,6 +366,7 @@ def favorite_payload(product: dict) -> dict:
         "form": product.get("form") or "свіжий",
         "on_sale": bool(product.get("on_sale")),
         "discount_percent": product.get("discount_percent") or 0,
+        "price_note": product.get("price_note") or "",
     }
 
 
@@ -401,12 +418,14 @@ def render_favorite_button(product: dict) -> str:
     active = bool(product.get("is_favorite"))
     payload = favorite_payload(product)
     label = "Прибрати з обраного" if active else "Додати в обране"
+    key_name = "fav_remove" if active else "fav_add"
     pressed = "true" if active else "false"
     return (
         f"<button class='fav-btn{' is-active' if active else ''}' type='button' "
         f"data-fav-key='{esc(key)}' "
         f"data-fav='{esc(json.dumps(payload, ensure_ascii=False))}' "
-        f"aria-pressed='{pressed}' aria-label='{label}' title='{label}'>"
+        f"aria-pressed='{pressed}' aria-label='{label}' "
+        f"data-i18n-aria='{key_name}' data-i18n-title='{key_name}' title='{label}'>"
         f"{'♥' if active else '♡'}</button>"
     )
 
@@ -430,24 +449,34 @@ def render_alert_button(product: dict) -> str:
         f"data-alert-key='{esc(key)}' "
         f"data-alert='{esc(json.dumps(settings, ensure_ascii=False))}' "
         "title='Налаштувати сповіщення' "
+        "data-i18n-title='alert_settings' data-i18n-aria='alert_settings' "
         "aria-label='Налаштувати сповіщення'>🔔</button>"
     )
 
 
 def render_card(product: dict) -> str:
     old = product.get("old_price")
-    old_html = f"<span class='old'>{old:.2f} грн</span>" if old is not None else ""
+    old_html = (
+        f"<span class='old'>{old:.2f} <span data-i18n='cur'>грн</span></span>"
+        if old is not None
+        else ""
+    )
     discount = product.get("discount_percent") or 0
     discount_html = f"<span class='discount'>−{discount:g}%</span>" if discount else ""
     action_badge = (
-        "<span class='tag tag-action'>акція</span>"
-        if product.get("on_sale") and not discount else ""
+        "<span class='tag tag-action' data-i18n='badge_action'>акція</span>"
+        if product.get("on_sale") and not discount
+        else ""
     )
 
     insight_html = render_insight(product.get("insight"))
 
     note = product.get("price_note") or ""
-    note_html = f"<div class='price-note'>ℹ️ {esc(note)}</div>" if note else ""
+    note_html = (
+        f"<div class='price-note'>ℹ️ <span data-i18n='atb_note'>{esc(note)}</span></div>"
+        if note
+        else ""
+    )
 
     sale = product.get("sale_type", "packed")
 
@@ -465,15 +494,6 @@ def render_card(product: dict) -> str:
     else:
         img_html = "<span class='img-fallback' style='display:grid' aria-hidden='true'>🛍️</span>"
 
-    url = product.get("url") or ""
-    if url:
-        link = (
-            f"<a class='go' data-ext-url='{esc(url)}' href='{esc(url)}' "
-            "target='_blank' rel='noopener noreferrer' title='Відкрити товар у магазині'>↗</a>"
-        )
-    else:
-        link = "<span class='go go-muted' title='Посилання немає'>↗</span>"
-
     fav_button = render_favorite_button(product)
     alert_button = render_alert_button(product)
     share_payload = {
@@ -486,16 +506,34 @@ def render_card(product: dict) -> str:
     share_button = (
         "<button class='share-btn' type='button' "
         f"data-share='{esc(json.dumps(share_payload, ensure_ascii=False))}' "
-        "title='Поділитися' aria-label='Поділитися'>⤴</button>"
+        "title='Поділитися' aria-label='Поділитися' "
+        "data-i18n-title='share' data-i18n-aria='share'>⤴</button>"
     )
 
+    detail_payload = {
+        "name": product.get("name") or "",
+        "store": product.get("store") or "",
+        "url": product.get("url") or "",
+        "image": image,
+        "weight": weight,
+        "price": product.get("price") or 0,
+        "old_price": product.get("old_price"),
+        "discount_percent": discount,
+        "price_note": note,
+        "price_unit": product.get("price_unit") or "",
+        "unit_label": product.get("unit_label") or "",
+        "sale_type": sale,
+        "form": product.get("form") or "",
+        "on_sale": bool(product.get("on_sale")),
+    }
+
     return f"""
-    <article class="card">
+    <article class="card" tabindex="0" data-product='{esc(json.dumps(detail_payload, ensure_ascii=False))}'>
       <div class="thumb">{img_html}</div>
       <div class="body">
         <div class="tags">
           <span class="store">{esc(product['store'])}</span>
-          <span class="tag {SALE_CLASS.get(sale, 'tag-packed')}">{esc(SALE_LABELS.get(sale, sale))}</span>
+          <span class="tag {SALE_CLASS.get(sale, 'tag-packed')}" data-i18n="sale_{esc(sale)}">{esc(SALE_LABELS.get(sale, sale))}</span>
           {action_badge}
         </div>
         <div class="name" title="{esc(product['name'])}">{esc(product['name'])}</div>
@@ -508,7 +546,6 @@ def render_card(product: dict) -> str:
             {alert_button}
             {fav_button}
             {share_button}
-            {link}
           </div>
         </div>
       </div>
@@ -522,6 +559,7 @@ def custom_select(
     prefix: str,
     options: list[tuple[str, str]],
     current: str,
+    token: str = "",
 ) -> str:
     """Красивий селектор у стилі Mini App (відкриває нижню панель)."""
     if not options:
@@ -529,8 +567,9 @@ def custom_select(
     labels = dict(options)
     current_label = labels.get(current, options[0][1])
     options_json = esc(json.dumps(options, ensure_ascii=False))
+    token_attr = f' data-i18n-select="{esc(token)}"' if token else ""
     return f"""
-      <div class="select" data-select data-title="{esc(title)}" data-options="{options_json}">
+      <div class="select" data-select data-title="{esc(title)}" data-options="{options_json}"{token_attr}>
         <button class="select-btn" type="button" aria-haspopup="listbox">
           <span class="select-prefix">{esc(prefix)}</span>
           <span class="select-value">{esc(current_label)}</span>
@@ -579,8 +618,8 @@ def render_empty_state(active_tab: str, query: str = "") -> str:
     if active_tab == "sales":
         return (
             "<div class='empty'><div class='empty-ico'>🏷️</div>"
-            "<h3>Акцій не знайдено</h3>"
-            "<p>Спробуйте іншу категорію або виберіть більше магазинів.</p></div>"
+            "<h3 data-i18n='no_sales'>Акцій не знайдено</h3>"
+            "<p data-i18n='no_sales_hint'>Спробуйте іншу категорію або виберіть більше магазинів.</p></div>"
         )
     q = (query or "").strip()
     action = ""
@@ -589,13 +628,13 @@ def render_empty_state(active_tab: str, query: str = "") -> str:
             {"tab": "feedback", "prefill": f"Не знайшов у пошуку: {q}"}
         )
         action = (
-            f"<a class='empty-action' href='{esc(href)}'>"
+            f"<a class='empty-action' href='{esc(href)}' data-i18n='suggest_product'>"
             "Запропонувати товар</a>"
         )
     return (
         "<div class='empty'><div class='empty-ico'>🔎</div>"
-        "<h3>Нічого не знайшлося</h3>"
-        "<p>Спробуйте інший запит або виберіть більше магазинів.</p>"
+        "<h3 data-i18n='nothing_found'>Нічого не знайшлося</h3>"
+        "<p data-i18n='nothing_found_hint'>Спробуйте інший запит або виберіть більше магазинів.</p>"
         f"{action}</div>"
     )
 
@@ -616,11 +655,12 @@ def render_summary_html(
     store_count: int,
 ) -> str:
     """Короткий підсумок: скільки товарів знайдено і в яких магазинах."""
+    what_key = "summary_sale_products" if active_tab == "sales" else "summary_products"
     what = "акційних товарів" if active_tab == "sales" else "товарів"
     return (
         "<div class='summary'>"
-        f"<b>{shown_count}</b> {what} · "
-        f"<b>{store_count}</b> магазинів"
+        f"<b>{shown_count}</b> <span data-i18n='{what_key}'>{what}</span> · "
+        f"<b>{store_count}</b> <span data-i18n='summary_stores'>магазинів</span>"
         "</div>"
     )
 
@@ -633,7 +673,7 @@ def render_errors_html(errors: list[tuple[str, str]]) -> str:
         f"<li><b>{esc(store)}</b>: {esc(msg)}</li>" for store, msg in errors
     )
     return (
-        "<div class='alert'><b>Не вдалося отримати дані:</b>"
+        "<div class='alert'><b data-i18n='errors_title'>Не вдалося отримати дані:</b>"
         f"<ul>{items}</ul></div>"
     )
 
@@ -695,6 +735,7 @@ def render_page(
         "Тип",
         [("all", "усі"), *SALE_LABELS.items()],
         sale_filter,
+        token="sale",
     )
     sort_select = custom_select(
         "sort",
@@ -707,6 +748,7 @@ def render_page(
             ("name", "назва"),
         ],
         sort_by,
+        token="sort",
     )
     category_select = custom_select(
         "category",
@@ -714,6 +756,7 @@ def render_page(
         "Категорія",
         [(key, label) for key, (label, _) in SALE_CATEGORIES.items()],
         category,
+        token="category",
     )
     feedback_category_select = custom_select(
         "category",
@@ -721,6 +764,7 @@ def render_page(
         "Тип",
         list(FEEDBACK_CATEGORIES.items()),
         "idea",
+        token="feedback",
     )
 
     shown = filter_and_sort_products(products, sale_filter, sort_by)
@@ -747,6 +791,7 @@ def render_page(
           <span class="ico">🔍</span>
           <input type="text" name="q" id="search-input" value="{esc(query)}"
                  placeholder="Наприклад: молоко, огірок, банани"
+                 data-i18n-ph="search_placeholder"
                  autocomplete="off" autocapitalize="off" spellcheck="false"
                  enterkeyhint="search">
         </div>
@@ -782,9 +827,10 @@ def render_page(
         <button class="submit" id="feedback-btn" type="submit" data-i18n="feedback_btn">Надіслати</button>
       </div>
       <textarea id="feedback-text" name="text" rows="4" maxlength="2000"
+                data-i18n-ph="feedback_placeholder"
                 placeholder="Напишіть ідею або опишіть, що працює неправильно...">{esc(feedback_prefill)}</textarea>
       <div class="form-status" id="feedback-status" role="status"></div>
-      <p class="form-note">Повідомлення надійде адміністратору через бота.</p>
+      <p class="form-note" data-i18n="feedback_note">Повідомлення надійде адміністратору через бота.</p>
     </form>
     """
 
@@ -814,7 +860,7 @@ def render_page(
         tip_text = ""
 
     tip_html = (
-        f"<div class='tip' id='tip-text' data-i18n-html='tip'>{tip_text}</div>"
+        f"<div class='tip' id='tip-text' data-i18n-html='tip_{active_tab}'>{tip_text}</div>"
         if tip_text else ""
     )
 
@@ -842,7 +888,7 @@ def render_page(
 
     favorites_panel = f"""
     <section class="favorites-panel" id="favorites-panel">
-      <div class="form-status" id="favorites-status" role="status">Завантажуємо обране…</div>
+      <div class="form-status" id="favorites-status" role="status" data-i18n="favorites_loading">Завантажуємо обране…</div>
       <div class="grid" id="favorites-grid"></div>
     </section>
     """
@@ -855,7 +901,7 @@ def render_page(
         )
 
     tabs_html = f"""
-    <nav class="tabs" aria-label="Розділи">
+    <nav class="tabs" data-i18n-aria="tabs_aria" aria-label="Розділи">
       <a class="tab {'active' if active_tab == 'search' else ''}" data-tab-link="search"
          href="{esc(tab_url('search'))}">
         <span class="tab-ico">🔍</span><span data-i18n="tab_search">Пошук</span>
@@ -1120,8 +1166,9 @@ def render_page(
     display: flex; gap: 12px; padding: 12px; min-height: 140px;
     border: 1px solid var(--border); border-radius: var(--radius);
     background: var(--surface);
-    min-width: 0; max-width: 100%; overflow: hidden;
+    min-width: 0; max-width: 100%; overflow: hidden; cursor: pointer;
   }}
+  .card:focus-visible {{ outline: 2px solid var(--green); outline-offset: 2px; }}
   .card[hidden] {{ display: none; }}
   .thumb {{
     flex: 0 0 96px; height: 116px; border-radius: 12px; overflow: hidden;
@@ -1258,6 +1305,74 @@ def render_page(
     background: var(--surface); color: var(--text); font-size: 16px;
   }}
   .alert-save {{ width: 100%; }}
+  .modal-backdrop {{
+    position: fixed; inset: 0; z-index: 90; display: flex; align-items: flex-end;
+    justify-content: center; background: rgba(3,7,18,.68); backdrop-filter: blur(6px);
+  }}
+  .modal-backdrop[hidden] {{ display: none; }}
+  .modal {{
+    position: relative; width: 100%; max-width: 560px; background: var(--bg);
+    border: 1px solid var(--border); border-bottom: 0;
+    border-radius: 24px 24px 0 0; box-shadow: 0 -20px 60px rgba(0,0,0,.5);
+    max-height: 92vh; overflow: hidden; animation: sheet-up .22s ease;
+  }}
+  .modal-close {{
+    position: absolute; top: 10px; right: 10px; z-index: 2;
+    width: 38px; height: 38px; border-radius: 12px; border: 1px solid var(--border);
+    background: rgba(24,32,54,.92); color: var(--text); font-size: 16px; cursor: pointer;
+  }}
+  body[data-theme="light"] .modal-close {{ background: rgba(255,255,255,.96); }}
+  .detail-scroll {{
+    max-height: 92vh; overflow-y: auto; padding: 16px 16px calc(22px + env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
+  }}
+  .detail-hero {{ display: flex; gap: 14px; align-items: flex-start; padding-right: 40px; min-width: 0; }}
+  .detail-thumb {{
+    flex: 0 0 108px; width: 108px; height: 108px; border-radius: 16px;
+    background: #ffffff; border: 1px solid rgba(23,33,58,.08); padding: 8px;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }}
+  .detail-thumb img {{ max-width: 100%; max-height: 100%; object-fit: contain; display: block; border-radius: 8px; }}
+  .detail-thumb .img-fallback {{ display: none; font-size: 34px; color: #475569; opacity: .75; }}
+  .detail-thumb.is-fallback .img-fallback {{ display: grid; place-items: center; }}
+  .detail-head {{ flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }}
+  .detail-store {{ color: var(--green); font-weight: 800; font-size: 13px; }}
+  .detail-title {{ margin: 4px 0 6px; font-size: 17px; line-height: 1.3; overflow-wrap: anywhere; word-break: break-word; }}
+  .detail-weight {{ color: var(--muted); font-size: 12px; }}
+  .detail-prices {{ display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: baseline; margin-top: 8px; }}
+  .detail-price {{ font-size: 24px; font-weight: 800; }}
+  .detail-price small {{ font-size: 12px; font-weight: 600; color: var(--muted); }}
+  .detail-note {{ margin-top: 8px; font-size: 11px; line-height: 1.35; color: var(--muted); overflow-wrap: anywhere; }}
+  .detail-note[hidden] {{ display: none; }}
+  .detail-chips {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }}
+  .detail-section {{ margin-top: 18px; }}
+  .detail-section h3 {{
+    margin: 0 0 6px; font-size: 12px; font-weight: 700; color: var(--muted);
+    text-transform: uppercase; letter-spacing: .04em;
+  }}
+  .detail-section p {{ margin: 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-line; }}
+  .detail-chars {{
+    margin: 0; display: grid; grid-template-columns: minmax(0,.9fr) minmax(0,1.1fr);
+    gap: 8px 12px; font-size: 13px;
+  }}
+  .detail-chars dt {{ color: var(--muted); overflow-wrap: anywhere; }}
+  .detail-chars dd {{ margin: 0; overflow-wrap: anywhere; }}
+  .detail-status {{ margin-top: 14px; font-size: 13px; color: var(--muted); text-align: center; }}
+  .detail-status:empty {{ display: none; }}
+  .detail-spinner {{
+    margin: 16px auto 0; width: 26px; height: 26px; border-radius: 50%;
+    border: 3px solid var(--surface-2); border-top-color: var(--green);
+    animation: spin .8s linear infinite;
+  }}
+  .detail-spinner[hidden] {{ display: none; }}
+  @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
+  .detail-external {{
+    display: block; margin-top: 16px; text-align: center; padding: 14px;
+    border-radius: 14px; background: linear-gradient(135deg, #6ee7b7, #34d399);
+    color: #061a14; font-weight: 800; text-decoration: none;
+  }}
+  .detail-external[hidden] {{ display: none; }}
+  body.modal-open {{ overflow: hidden; }}
   .toast {{
     position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom));
     transform: translate(-50%, 14px); z-index: 40; max-width: calc(100% - 40px);
@@ -1320,6 +1435,11 @@ def render_page(
     .price {{ font-size: 18px; }}
     .actions {{ gap: 4px; }}
     .fav-btn, .alert-btn, .share-btn, .go {{ width: 30px; height: 30px; }}
+    .detail-thumb {{ flex: 0 0 84px; width: 84px; height: 84px; }}
+    .detail-title {{ font-size: 15px; }}
+    .detail-price {{ font-size: 21px; }}
+    .detail-chars {{ grid-template-columns: 1fr; gap: 2px 0; }}
+    .detail-chars dt {{ margin-top: 6px; }}
   }}
 </style>
 </head>
@@ -1330,13 +1450,13 @@ def render_page(
       <div class="brand">
         <div class="logo">🛒</div>
         <div>
-          <h1>Де дешевше?</h1>
+          <h1 data-i18n="brand_title">Де дешевше?</h1>
           <p class="sub">Сільпо · АТБ · Варус · Новус · Траш · Велмарт</p>
         </div>
       </div>
       <div class="head-actions">
-        <button class="theme" id="lang-btn" type="button" title="Мова / Language">🌐</button>
-        <button class="theme" id="theme" type="button" title="Змінити тему">☀️</button>
+        <button class="theme" id="lang-btn" type="button" data-i18n-title="lang_title" title="Мова / Language">🌐</button>
+        <button class="theme" id="theme" type="button" data-i18n-title="theme_toggle" title="Змінити тему">☀️</button>
       </div>
     </div>
 
@@ -1350,14 +1470,14 @@ def render_page(
   {main_content}
 </div>
 
-<footer>Ціни залежать від міста та магазину · Telegram Mini App</footer>
+<footer data-i18n="footer">Ціни залежать від міста та магазину · Telegram Mini App</footer>
 {tabs_html}
 
 <div class="sheet-backdrop" id="sheet-backdrop" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
     <div class="sheet-head">
-      <span class="sheet-title" id="sheet-title">Вибір</span>
-      <button class="sheet-close" id="sheet-close" type="button" aria-label="Закрити">✕</button>
+      <span class="sheet-title" id="sheet-title" data-i18n="sheet_default">Вибір</span>
+      <button class="sheet-close" id="sheet-close" type="button" aria-label="Закрити" data-i18n-aria="close">✕</button>
     </div>
     <div class="sheet-list" id="sheet-list" role="listbox"></div>
   </div>
@@ -1366,8 +1486,8 @@ def render_page(
 <div class="sheet-backdrop" id="lang-backdrop" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="lang-title">
     <div class="sheet-head">
-      <span class="sheet-title" id="lang-title">Мова / Language</span>
-      <button class="sheet-close" id="lang-close" type="button" aria-label="Закрити">✕</button>
+      <span class="sheet-title" id="lang-title" data-i18n="lang_title">Мова / Language</span>
+      <button class="sheet-close" id="lang-close" type="button" aria-label="Закрити" data-i18n-aria="close">✕</button>
     </div>
     <div class="sheet-list" id="lang-list" role="listbox">
       <button type="button" class="sheet-option" data-lang="uk"><span>🇺🇦 Українська</span><span class="sheet-tick">✓</span></button>
@@ -1380,27 +1500,62 @@ def render_page(
 <div class="sheet-backdrop" id="alert-backdrop" hidden>
   <div class="sheet alert-sheet" role="dialog" aria-modal="true" aria-labelledby="alert-title">
     <div class="sheet-head">
-      <span class="sheet-title" id="alert-title">Сповіщення про ціну</span>
-      <button class="sheet-close" id="alert-close" type="button" aria-label="Закрити">✕</button>
+      <span class="sheet-title" id="alert-title" data-i18n="alert_title">Сповіщення про ціну</span>
+      <button class="sheet-close" id="alert-close" type="button" aria-label="Закрити" data-i18n-aria="close">✕</button>
     </div>
     <div class="alert-body">
       <div class="alert-product" id="alert-product"></div>
-      <div class="alert-label">Коли повідомляти</div>
-      <div class="alert-modes" id="alert-modes" role="radiogroup" aria-label="Умова сповіщення">
-        <button class="alert-mode is-active" type="button" data-mode="any" role="radio" aria-checked="true">Будь-яке зниження</button>
-        <button class="alert-mode" type="button" data-mode="target" role="radio" aria-checked="false">Цільова ціна</button>
-        <button class="alert-mode" type="button" data-mode="percent" role="radio" aria-checked="false">Мінімальна знижка</button>
+      <div class="alert-label" data-i18n="alert_when">Коли повідомляти</div>
+      <div class="alert-modes" id="alert-modes" role="radiogroup" aria-label="Умова сповіщення" data-i18n-aria="alert_when">
+        <button class="alert-mode is-active" type="button" data-mode="any" role="radio" aria-checked="true" data-i18n="mode_any">Будь-яке зниження</button>
+        <button class="alert-mode" type="button" data-mode="target" role="radio" aria-checked="false" data-i18n="mode_target">Цільова ціна</button>
+        <button class="alert-mode" type="button" data-mode="percent" role="radio" aria-checked="false" data-i18n="mode_percent">Мінімальна знижка</button>
       </div>
       <label class="alert-field" id="alert-target-wrap" hidden>
-        <span>Цільова ціна, грн</span>
+        <span data-i18n="alert_target_label">Цільова ціна, грн</span>
         <input type="number" id="alert-target" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00">
       </label>
       <label class="alert-field" id="alert-percent-wrap" hidden>
-        <span>Знижка від попередньої ціни, %</span>
+        <span data-i18n="alert_percent_label">Знижка від попередньої ціни, %</span>
         <input type="number" id="alert-percent" min="1" max="90" step="1" inputmode="numeric" value="10">
       </label>
-      <button class="submit alert-save" id="alert-save" type="button">Зберегти</button>
+      <button class="submit alert-save" id="alert-save" type="button" data-i18n="save">Зберегти</button>
       <div class="form-status" id="alert-status" role="status"></div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="detail-backdrop" hidden>
+  <div class="modal detail-modal" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+    <button class="modal-close" id="detail-close" type="button" aria-label="Закрити" data-i18n-aria="close">✕</button>
+    <div class="detail-scroll">
+      <div class="detail-hero">
+        <div class="detail-thumb" id="detail-thumb"></div>
+        <div class="detail-head">
+          <div class="detail-store" id="detail-store"></div>
+          <h2 class="detail-title" id="detail-title"></h2>
+          <div class="detail-weight" id="detail-weight"></div>
+          <div class="detail-prices" id="detail-prices"></div>
+          <div class="detail-note" id="detail-note" hidden></div>
+        </div>
+      </div>
+      <div class="detail-chips" id="detail-chips"></div>
+      <section class="detail-section" id="detail-desc-wrap" hidden>
+        <h3 data-i18n="detail_description">Опис</h3>
+        <p id="detail-desc"></p>
+      </section>
+      <section class="detail-section" id="detail-ing-wrap" hidden>
+        <h3 data-i18n="detail_ingredients">Склад</h3>
+        <p id="detail-ing"></p>
+      </section>
+      <section class="detail-section" id="detail-char-wrap" hidden>
+        <h3 data-i18n="detail_characteristics">Характеристики</h3>
+        <dl class="detail-chars" id="detail-chars"></dl>
+      </section>
+      <div class="detail-status" id="detail-status" role="status"></div>
+      <div class="detail-spinner" id="detail-spinner" hidden aria-hidden="true"></div>
+      <a class="detail-external" id="detail-external" href="#" target="_blank"
+         rel="noopener noreferrer" data-i18n="detail_open" hidden>Відкрити товар у магазині</a>
     </div>
   </div>
 </div>
@@ -1473,10 +1628,17 @@ def render_page(
   // --- Мова інтерфейсу ---
   var I18N = {{
     uk: {{
+      title_app: 'Де дешевше — Mini App',
+      brand_title: 'Де дешевше?',
+      theme_toggle: 'Змінити тему',
+      footer: 'Ціни залежать від міста та магазину · Telegram Mini App',
+      tabs_aria: 'Розділи',
+      close: 'Закрити', sheet_default: 'Вибір', save: 'Зберегти',
       tab_search: 'Пошук', tab_sales: 'Акції', tab_favorites: 'Обране', tab_feedback: 'Відгук',
       search_btn: 'Знайти', sales_btn: 'Показати акції', feedback_btn: 'Надіслати',
       search_placeholder: 'Наприклад: молоко, огірок, банани',
       feedback_placeholder: 'Напишіть ідею або опишіть, що працює неправильно...',
+      feedback_note: 'Повідомлення надійде адміністратору через бота.',
       searching: 'Шукаємо...', loading: 'Завантажуємо…',
       show_more: 'Показати ще',
       nothing_found: 'Нічого не знайшлося',
@@ -1485,16 +1647,90 @@ def render_page(
       no_sales_hint: 'Спробуйте іншу категорію або виберіть більше магазинів.',
       suggest_product: 'Запропонувати товар',
       recent: 'Нещодавні', popular: 'Популярні',
+      near_idle: 'Шукати біля мене',
+      near_active: 'Шукаємо біля вас',
+      near_geo_wait: 'Визначаємо вашу геопозицію…',
+      near_geo_busy: 'Визначаємо місце…',
+      near_geo_done: 'Геопозицію отримано. Шукаємо найближчі магазини…',
+      near_geo_search: 'Шукаємо біля вас…',
+      near_geo_fail: 'Не вдалося отримати геопозицію. Дозвольте доступ у налаштуваннях Telegram.',
+      sale_title: 'Тип продажу', sale_prefix: 'Тип',
+      opt_sale_all: 'усі', opt_sale_weighted: 'на вагу', opt_sale_piece: 'штучно', opt_sale_packed: 'упаковка',
+      sort_title: 'Сортування', sort_prefix: 'Сортування',
+      opt_sort_unit: 'ціна за кг/л', opt_sort_price: 'від найнижчої ціни до найвищої',
+      opt_sort_discount: 'найбільша знижка', opt_sort_name: 'назва',
+      category_title: 'Категорія', category_prefix: 'Категорія',
+      opt_cat_all: 'Всі товари', opt_cat_dairy: 'Молочні продукти', opt_cat_meat: 'М’ясо та птиця',
+      opt_cat_bakery: 'Хліб та випічка', opt_cat_fruits: 'Фрукти', opt_cat_vegetables: 'Овочі',
+      opt_cat_drinks: 'Напої', opt_cat_sweets: 'Солодке', opt_cat_alcohol: 'Алкоголь',
+      fb_cat_title: 'Тип повідомлення', fb_cat_prefix: 'Тип',
+      opt_fb_idea: '💡 Ідея', opt_fb_bug: '🐛 Несправність', opt_fb_other: '✍️ Інше',
+      favorites_loading: 'Завантажуємо обране…',
+      favorites_need_tg: 'Відкрийте Mini App через Telegram, щоб бачити обране.',
+      favorites_empty: 'У вас поки немає обраного. Натисніть ♡ на картці товару в пошуку або акціях.',
+      favorites_error: 'Не вдалося завантажити обране. Спробуйте оновити сторінку.',
+      summary_products: 'товарів', summary_sale_products: 'акційних товарів', summary_stores: 'магазинів',
+      errors_title: 'Не вдалося отримати дані:',
+      cur: 'грн', cur_kg: 'грн/кг',
+      badge_action: 'акція',
+      sale_weighted: 'на вагу', sale_piece: 'штучно', sale_packed: 'упаковка',
+      product_fallback: 'Товар',
+      fav_add: 'Додати в обране', fav_remove: 'Прибрати з обраного',
+      alert_settings: 'Налаштувати сповіщення', share: 'Поділитися',
+      atb_note: 'Ціна із застосунку АТБ — на полиці може бути вищою (до +10%)',
+      insight_buy: 'Купувати зараз', insight_good: 'Гарна ціна',
+      insight_wait: 'Можна зачекати', insight_neutral: 'Звична ціна',
+      insight_note_min: 'мінімум за {{window}}',
+      insight_note_below: 'на {{value}}% нижче звичної',
+      insight_note_near_min: 'близько до мінімуму',
+      insight_note_lower_mid: 'нижче середини діапазону',
+      insight_note_max: 'максимум за {{window}}',
+      insight_note_above: 'на {{value}}% вище звичної',
+      insight_note_upper_mid: 'вище середини діапазону',
+      insight_note_avg: 'середня {{value}} грн',
+      insight_window: '{{n}} дн.',
+      insight_title: 'Історія ціни: мін. {{min}}, сер. {{median}}, макс. {{max}} {{cur}}',
+      insight_aria: 'Динаміка ціни: від {{low}} до {{high}} {{cur}}',
+      alert_title: 'Сповіщення про ціну', alert_when: 'Коли повідомляти',
+      mode_any: 'Будь-яке зниження', mode_target: 'Цільова ціна', mode_percent: 'Мінімальна знижка',
+      alert_target_label: 'Цільова ціна, грн',
+      alert_percent_label: 'Знижка від попередньої ціни, %',
+      alert_err_target: 'Вкажіть цільову ціну більше нуля.',
+      alert_err_percent: 'Вкажіть знижку від 1 до 90%.',
+      alert_saving: 'Зберігаємо…', alert_saved: 'Сповіщення збережено 🔔',
+      alert_save_failed: 'Не вдалося зберегти. Спробуйте ще раз.',
+      toast_added: 'Додано в обране ⭐', toast_removed: 'Прибрано з обраного',
+      toast_open_tg: 'Відкрийте Mini App через Telegram',
+      toast_limit: 'Ліміт 100 товарів в обраному',
+      toast_error: 'Не вдалося. Спробуйте ще раз',
+      fb_short: 'Напишіть хоча б кілька символів.', fb_sending: 'Надсилаємо…',
+      fb_thanks: 'Дякуємо! Відгук надіслано адміністратору 🙌',
+      fb_failed: 'Не вдалося надіслати. Спробуйте ще раз або скористайтеся кнопкою «Відгук» у боті.',
+      live_error_title: 'Не вдалося завантажити',
+      live_error_hint: 'Перевірте з’єднання та спробуйте ще раз.',
+      share_was: 'Було:',
+      detail_open: 'Відкрити товар у магазині',
+      detail_description: 'Опис', detail_ingredients: 'Склад',
+      detail_characteristics: 'Характеристики',
+      detail_loading: 'Завантажуємо деталі…',
+      detail_unavailable: 'Детальну інформацію не знайдено',
       tip_sales: '<b>Акції:</b> показано товари зі знижкою у вибраних магазинах.',
       tip_favorites: '<b>Обране:</b> натисніть ♡ на картці товару, щоб стежити за ціною. Бот повідомить, коли ціна знизиться. 🔔 на картці в обраному змінює умову сповіщення.',
-      tip_feedback: '<b>Маєте пропозицію?</b> Розкажіть про ідею або повідомте про помилку — ми обов\\'язково розглянемо ваш відгук.',
+      tip_feedback: '<b>Маєте пропозицію?</b> Розкажіть про ідею або повідомте про помилку — ми обов’язково розглянемо ваш відгук.',
       lang_title: 'Мова / Language'
     }},
     ru: {{
+      title_app: 'Где дешевле — Mini App',
+      brand_title: 'Где дешевле?',
+      theme_toggle: 'Сменить тему',
+      footer: 'Цены зависят от города и магазина · Telegram Mini App',
+      tabs_aria: 'Разделы',
+      close: 'Закрыть', sheet_default: 'Выбор', save: 'Сохранить',
       tab_search: 'Поиск', tab_sales: 'Акции', tab_favorites: 'Избранное', tab_feedback: 'Отзыв',
       search_btn: 'Найти', sales_btn: 'Показать акции', feedback_btn: 'Отправить',
       search_placeholder: 'Например: молоко, огурец, бананы',
       feedback_placeholder: 'Напишите идею или опишите, что работает неправильно...',
+      feedback_note: 'Сообщение придёт администратору через бота.',
       searching: 'Ищем...', loading: 'Загружаем…',
       show_more: 'Показать ещё',
       nothing_found: 'Ничего не найдено',
@@ -1503,16 +1739,90 @@ def render_page(
       no_sales_hint: 'Попробуйте другую категорию или выберите больше магазинов.',
       suggest_product: 'Предложить товар',
       recent: 'Недавние', popular: 'Популярные',
+      near_idle: 'Искать рядом со мной',
+      near_active: 'Ищем рядом с вами',
+      near_geo_wait: 'Определяем вашу геопозицию…',
+      near_geo_busy: 'Определяем место…',
+      near_geo_done: 'Геопозиция получена. Ищем ближайшие магазины…',
+      near_geo_search: 'Ищем рядом с вами…',
+      near_geo_fail: 'Не удалось получить геопозицию. Разрешите доступ в настройках Telegram.',
+      sale_title: 'Тип продажи', sale_prefix: 'Тип',
+      opt_sale_all: 'все', opt_sale_weighted: 'на вес', opt_sale_piece: 'поштучно', opt_sale_packed: 'упаковка',
+      sort_title: 'Сортировка', sort_prefix: 'Сортировка',
+      opt_sort_unit: 'цена за кг/л', opt_sort_price: 'от низкой цены к высокой',
+      opt_sort_discount: 'наибольшая скидка', opt_sort_name: 'название',
+      category_title: 'Категория', category_prefix: 'Категория',
+      opt_cat_all: 'Все товары', opt_cat_dairy: 'Молочные продукты', opt_cat_meat: 'Мясо и птица',
+      opt_cat_bakery: 'Хлеб и выпечка', opt_cat_fruits: 'Фрукты', opt_cat_vegetables: 'Овощи',
+      opt_cat_drinks: 'Напитки', opt_cat_sweets: 'Сладкое', opt_cat_alcohol: 'Алкоголь',
+      fb_cat_title: 'Тип сообщения', fb_cat_prefix: 'Тип',
+      opt_fb_idea: '💡 Идея', opt_fb_bug: '🐛 Неисправность', opt_fb_other: '✍️ Другое',
+      favorites_loading: 'Загружаем избранное…',
+      favorites_need_tg: 'Откройте Mini App через Telegram, чтобы видеть избранное.',
+      favorites_empty: 'У вас пока нет избранного. Нажмите ♡ на карточке товара в поиске или акциях.',
+      favorites_error: 'Не удалось загрузить избранное. Попробуйте обновить страницу.',
+      summary_products: 'товаров', summary_sale_products: 'акционных товаров', summary_stores: 'магазинов',
+      errors_title: 'Не удалось получить данные:',
+      cur: 'грн', cur_kg: 'грн/кг',
+      badge_action: 'акция',
+      sale_weighted: 'на вес', sale_piece: 'поштучно', sale_packed: 'упаковка',
+      product_fallback: 'Товар',
+      fav_add: 'Добавить в избранное', fav_remove: 'Убрать из избранного',
+      alert_settings: 'Настроить уведомление', share: 'Поделиться',
+      atb_note: 'Цена из приложения АТБ — на полке может быть выше (до +10%)',
+      insight_buy: 'Покупать сейчас', insight_good: 'Хорошая цена',
+      insight_wait: 'Можно подождать', insight_neutral: 'Обычная цена',
+      insight_note_min: 'минимум за {{window}}',
+      insight_note_below: 'на {{value}}% ниже обычной',
+      insight_note_near_min: 'близко к минимуму',
+      insight_note_lower_mid: 'ниже середины диапазона',
+      insight_note_max: 'максимум за {{window}}',
+      insight_note_above: 'на {{value}}% выше обычной',
+      insight_note_upper_mid: 'выше середины диапазона',
+      insight_note_avg: 'средняя {{value}} грн',
+      insight_window: '{{n}} дн.',
+      insight_title: 'История цены: мин. {{min}}, ср. {{median}}, макс. {{max}} {{cur}}',
+      insight_aria: 'Динамика цены: от {{low}} до {{high}} {{cur}}',
+      alert_title: 'Уведомление о цене', alert_when: 'Когда уведомлять',
+      mode_any: 'Любое снижение', mode_target: 'Целевая цена', mode_percent: 'Минимальная скидка',
+      alert_target_label: 'Целевая цена, грн',
+      alert_percent_label: 'Скидка от предыдущей цены, %',
+      alert_err_target: 'Укажите целевую цену больше нуля.',
+      alert_err_percent: 'Укажите скидку от 1 до 90%.',
+      alert_saving: 'Сохраняем…', alert_saved: 'Уведомление сохранено 🔔',
+      alert_save_failed: 'Не удалось сохранить. Попробуйте ещё раз.',
+      toast_added: 'Добавлено в избранное ⭐', toast_removed: 'Убрано из избранного',
+      toast_open_tg: 'Откройте Mini App через Telegram',
+      toast_limit: 'Лимит 100 товаров в избранном',
+      toast_error: 'Не удалось. Попробуйте ещё раз',
+      fb_short: 'Напишите хотя бы несколько символов.', fb_sending: 'Отправляем…',
+      fb_thanks: 'Спасибо! Отзыв отправлен администратору 🙌',
+      fb_failed: 'Не удалось отправить. Попробуйте ещё раз или используйте кнопку «Отзыв» в боте.',
+      live_error_title: 'Не удалось загрузить',
+      live_error_hint: 'Проверьте соединение и попробуйте ещё раз.',
+      share_was: 'Было:',
+      detail_open: 'Открыть товар в магазине',
+      detail_description: 'Описание', detail_ingredients: 'Состав',
+      detail_characteristics: 'Характеристики',
+      detail_loading: 'Загружаем детали…',
+      detail_unavailable: 'Подробная информация не найдена',
       tip_sales: '<b>Акции:</b> показаны товары со скидкой в выбранных магазинах.',
       tip_favorites: '<b>Избранное:</b> нажмите ♡ на карточке товара, чтобы следить за ценой. Бот сообщит, когда цена снизится. 🔔 на карточке в избранном меняет условие уведомления.',
       tip_feedback: '<b>Есть предложение?</b> Расскажите об идее или сообщите об ошибке — мы обязательно рассмотрим ваш отзыв.',
       lang_title: 'Язык / Language'
     }},
     en: {{
+      title_app: 'Where cheaper — Mini App',
+      brand_title: 'Where cheaper?',
+      theme_toggle: 'Toggle theme',
+      footer: 'Prices depend on the city and store · Telegram Mini App',
+      tabs_aria: 'Sections',
+      close: 'Close', sheet_default: 'Select', save: 'Save',
       tab_search: 'Search', tab_sales: 'Deals', tab_favorites: 'Favorites', tab_feedback: 'Feedback',
       search_btn: 'Search', sales_btn: 'Show deals', feedback_btn: 'Send',
       search_placeholder: 'For example: milk, cucumber, bananas',
       feedback_placeholder: 'Write an idea or describe what is not working...',
+      feedback_note: 'Your message will be delivered to the admin via the bot.',
       searching: 'Searching...', loading: 'Loading…',
       show_more: 'Show more',
       nothing_found: 'Nothing found',
@@ -1521,6 +1831,73 @@ def render_page(
       no_sales_hint: 'Try another category or select more stores.',
       suggest_product: 'Suggest a product',
       recent: 'Recent', popular: 'Popular',
+      near_idle: 'Search near me',
+      near_active: 'Searching near you',
+      near_geo_wait: 'Detecting your location…',
+      near_geo_busy: 'Detecting location…',
+      near_geo_done: 'Location received. Looking for the nearest stores…',
+      near_geo_search: 'Searching near you…',
+      near_geo_fail: 'Could not get your location. Allow access in Telegram settings.',
+      sale_title: 'Sale type', sale_prefix: 'Type',
+      opt_sale_all: 'all', opt_sale_weighted: 'by weight', opt_sale_piece: 'per piece', opt_sale_packed: 'packed',
+      sort_title: 'Sorting', sort_prefix: 'Sort',
+      opt_sort_unit: 'price per kg/l', opt_sort_price: 'lowest to highest price',
+      opt_sort_discount: 'biggest discount', opt_sort_name: 'name',
+      category_title: 'Category', category_prefix: 'Category',
+      opt_cat_all: 'All products', opt_cat_dairy: 'Dairy', opt_cat_meat: 'Meat and poultry',
+      opt_cat_bakery: 'Bread and bakery', opt_cat_fruits: 'Fruits', opt_cat_vegetables: 'Vegetables',
+      opt_cat_drinks: 'Drinks', opt_cat_sweets: 'Sweets', opt_cat_alcohol: 'Alcohol',
+      fb_cat_title: 'Message type', fb_cat_prefix: 'Type',
+      opt_fb_idea: '💡 Idea', opt_fb_bug: '🐛 Bug', opt_fb_other: '✍️ Other',
+      favorites_loading: 'Loading favorites…',
+      favorites_need_tg: 'Open the Mini App via Telegram to see your favorites.',
+      favorites_empty: 'No favorites yet. Tap ♡ on a product card in search or deals.',
+      favorites_error: 'Could not load favorites. Try refreshing the page.',
+      summary_products: 'products', summary_sale_products: 'deal products', summary_stores: 'stores',
+      errors_title: 'Could not load data:',
+      cur: 'UAH', cur_kg: 'UAH/kg',
+      badge_action: 'deal',
+      sale_weighted: 'by weight', sale_piece: 'per piece', sale_packed: 'packed',
+      product_fallback: 'Product',
+      fav_add: 'Add to favorites', fav_remove: 'Remove from favorites',
+      alert_settings: 'Set up alert', share: 'Share',
+      atb_note: 'ATB app price — the shelf price may be higher (up to +10%)',
+      insight_buy: 'Buy now', insight_good: 'Good price',
+      insight_wait: 'Can wait', insight_neutral: 'Usual price',
+      insight_note_min: 'lowest in {{window}}',
+      insight_note_below: '{{value}}% below usual',
+      insight_note_near_min: 'close to the minimum',
+      insight_note_lower_mid: 'below the middle of the range',
+      insight_note_max: 'highest in {{window}}',
+      insight_note_above: '{{value}}% above usual',
+      insight_note_upper_mid: 'above the middle of the range',
+      insight_note_avg: 'average {{value}} UAH',
+      insight_window: '{{n}} d.',
+      insight_title: 'Price history: min {{min}}, avg {{median}}, max {{max}} {{cur}}',
+      insight_aria: 'Price trend: from {{low}} to {{high}} {{cur}}',
+      alert_title: 'Price alert', alert_when: 'When to notify',
+      mode_any: 'Any price drop', mode_target: 'Target price', mode_percent: 'Minimum discount',
+      alert_target_label: 'Target price, UAH',
+      alert_percent_label: 'Discount from the previous price, %',
+      alert_err_target: 'Enter a target price greater than zero.',
+      alert_err_percent: 'Enter a discount from 1 to 90%.',
+      alert_saving: 'Saving…', alert_saved: 'Alert saved 🔔',
+      alert_save_failed: 'Could not save. Try again.',
+      toast_added: 'Added to favorites ⭐', toast_removed: 'Removed from favorites',
+      toast_open_tg: 'Open the Mini App via Telegram',
+      toast_limit: 'Limit of 100 favorites reached',
+      toast_error: 'Something went wrong. Try again',
+      fb_short: 'Please write at least a few characters.', fb_sending: 'Sending…',
+      fb_thanks: 'Thank you! Your feedback has been sent to the admin 🙌',
+      fb_failed: 'Could not send. Try again or use the Feedback button in the bot.',
+      live_error_title: 'Could not load',
+      live_error_hint: 'Check your connection and try again.',
+      share_was: 'Was:',
+      detail_open: 'Open product in the store',
+      detail_description: 'Description', detail_ingredients: 'Ingredients',
+      detail_characteristics: 'Specifications',
+      detail_loading: 'Loading details…',
+      detail_unavailable: 'No detailed information found',
       tip_sales: '<b>Deals:</b> discounted items in selected stores.',
       tip_favorites: '<b>Favorites:</b> tap ♡ on a product card to track its price. The bot will notify you when the price drops. 🔔 changes the alert condition.',
       tip_feedback: '<b>Have a suggestion?</b> Share an idea or report a bug — we will review your feedback.',
@@ -1542,27 +1919,149 @@ def render_page(
     return (I18N[lang] && I18N[lang][key]) || (I18N.uk[key]) || key;
   }}
 
+  function langValue(lang, key) {{
+    return (I18N[lang] && I18N[lang][key]) || (I18N.uk[key]) || key;
+  }}
+
+  // Підстановка {{window}}, {{value}} тощо у локалізовані шаблони.
+  function fill(template, vars) {{
+    var out = String(template == null ? '' : template);
+    if (!vars) return out;
+    Object.keys(vars).forEach(function (key) {{
+      out = out.split('{{' + key + '}}').join(String(vars[key] == null ? '' : vars[key]));
+    }});
+    return out;
+  }}
+
+  function tf(key, vars) {{
+    return fill(t(key), vars);
+  }}
+
+  // Ключі локалізації для красивих селекторів.
+  var SELECT_I18N = {{
+    sale: {{
+      title: 'sale_title', prefix: 'sale_prefix',
+      options: {{ all: 'opt_sale_all', weighted: 'opt_sale_weighted', piece: 'opt_sale_piece', packed: 'opt_sale_packed' }}
+    }},
+    sort: {{
+      title: 'sort_title', prefix: 'sort_prefix',
+      options: {{ unit: 'opt_sort_unit', price: 'opt_sort_price', discount: 'opt_sort_discount', name: 'opt_sort_name' }}
+    }},
+    category: {{
+      title: 'category_title', prefix: 'category_prefix',
+      options: {{
+        all: 'opt_cat_all', dairy: 'opt_cat_dairy', meat: 'opt_cat_meat',
+        bakery: 'opt_cat_bakery', fruits: 'opt_cat_fruits', vegetables: 'opt_cat_vegetables',
+        drinks: 'opt_cat_drinks', sweets: 'opt_cat_sweets', alcohol: 'opt_cat_alcohol'
+      }}
+    }},
+    feedback: {{
+      title: 'fb_cat_title', prefix: 'fb_cat_prefix',
+      options: {{ idea: 'opt_fb_idea', bug: 'opt_fb_bug', other: 'opt_fb_other' }}
+    }}
+  }};
+
+  function localizeSelects(lang) {{
+    document.querySelectorAll('[data-select][data-i18n-select]').forEach(function (select) {{
+      var map = SELECT_I18N[select.getAttribute('data-i18n-select')];
+      if (!map) return;
+      select.dataset.title = langValue(lang, map.title);
+      var prefix = select.querySelector('.select-prefix');
+      if (prefix) prefix.textContent = langValue(lang, map.prefix);
+      var options = [];
+      try {{
+        options = JSON.parse(select.dataset.options || '[]');
+      }} catch (err) {{
+        options = [];
+      }}
+      options = options.map(function (opt) {{
+        var value = String(opt[0]);
+        var key = map.options[value];
+        return [value, key ? langValue(lang, key) : String(opt[1])];
+      }});
+      select.dataset.options = JSON.stringify(options);
+      var input = select.querySelector('input[type=hidden]');
+      var current = input ? input.value : '';
+      var valueEl = select.querySelector('.select-value');
+      if (valueEl) {{
+        for (var i = 0; i < options.length; i += 1) {{
+          if (String(options[i][0]) === String(current)) {{
+            valueEl.textContent = options[i][1];
+            break;
+          }}
+        }}
+      }}
+    }});
+  }}
+
+  function localizeInsights(lang) {{
+    var cur = langValue(lang, 'cur');
+    document.querySelectorAll('[data-insight]').forEach(function (el) {{
+      var labelKey = el.getAttribute('data-label-key');
+      var noteKey = el.getAttribute('data-note-key');
+      var noteValue = el.getAttribute('data-note-value') || '';
+      var windowDays = el.getAttribute('data-window') || '';
+      var minV = el.getAttribute('data-min') || '';
+      var medianV = el.getAttribute('data-median') || '';
+      var maxV = el.getAttribute('data-max') || '';
+      var labelEl = el.querySelector('.insight-text b');
+      if (labelEl && labelKey) labelEl.textContent = langValue(lang, labelKey);
+      var noteEl = el.querySelector('.insight-note');
+      if (noteEl && noteKey) {{
+        var note = langValue(lang, noteKey);
+        note = fill(note, {{
+          window: fill(langValue(lang, 'insight_window'), {{ n: windowDays }}),
+          value: noteValue
+        }});
+        noteEl.textContent = ' · ' + note;
+      }}
+      if (minV && medianV && maxV) {{
+        el.setAttribute('title', fill(langValue(lang, 'insight_title'), {{
+          min: minV, median: medianV, max: maxV, cur: cur
+        }}));
+      }}
+      var spark = el.querySelector('.spark');
+      if (spark && minV && maxV) {{
+        spark.setAttribute('aria-label', fill(langValue(lang, 'insight_aria'), {{
+          low: minV, high: maxV, cur: cur
+        }}));
+      }}
+    }});
+  }}
+
   function applyLang(lang) {{
     if (!I18N[lang]) lang = 'uk';
     try {{ localStorage.setItem('gde-lang', lang); }} catch (err) {{}}
     document.documentElement.lang = lang;
+    document.title = langValue(lang, 'title_app');
+
     document.querySelectorAll('[data-i18n]').forEach(function (el) {{
-      var key = el.getAttribute('data-i18n');
-      if (I18N[lang][key]) el.textContent = I18N[lang][key];
+      el.textContent = langValue(lang, el.getAttribute('data-i18n'));
     }});
+    document.querySelectorAll('[data-i18n-html]').forEach(function (el) {{
+      el.innerHTML = langValue(lang, el.getAttribute('data-i18n-html'));
+    }});
+    document.querySelectorAll('[data-i18n-ph]').forEach(function (el) {{
+      el.setAttribute('placeholder', langValue(lang, el.getAttribute('data-i18n-ph')));
+    }});
+    document.querySelectorAll('[data-i18n-title]').forEach(function (el) {{
+      el.setAttribute('title', langValue(lang, el.getAttribute('data-i18n-title')));
+    }});
+    document.querySelectorAll('[data-i18n-aria]').forEach(function (el) {{
+      el.setAttribute('aria-label', langValue(lang, el.getAttribute('data-i18n-aria')));
+    }});
+
     var tip = document.getElementById('tip-text');
     if (tip) {{
       var tipKey = 'tip_' + ACTIVE_TAB;
-      if (I18N[lang][tipKey] || I18N.uk[tipKey]) {{
-        tip.innerHTML = I18N[lang][tipKey] || I18N.uk[tipKey];
-      }}
+      tip.innerHTML = langValue(lang, tipKey);
     }}
-    var searchInput = document.getElementById('search-input');
-    if (searchInput) searchInput.placeholder = I18N[lang].search_placeholder;
-    var feedbackText = document.getElementById('feedback-text');
-    if (feedbackText) feedbackText.placeholder = I18N[lang].feedback_placeholder;
+
+    localizeSelects(lang);
+    localizeInsights(lang);
+
     var langTitle = document.getElementById('lang-title');
-    if (langTitle) langTitle.textContent = I18N[lang].lang_title;
+    if (langTitle) langTitle.textContent = langValue(lang, 'lang_title');
     var langBackdrop = document.getElementById('lang-backdrop');
     if (langBackdrop) {{
       langBackdrop.querySelectorAll('[data-lang]').forEach(function (btn) {{
@@ -1571,6 +2070,26 @@ def render_page(
         btn.setAttribute('aria-selected', on ? 'true' : 'false');
       }});
     }}
+
+    var nearBtn = document.getElementById('near-btn');
+    if (nearBtn) {{
+      var nearText = nearBtn.querySelector('.near-text');
+      var nearBusy = nearBtn.classList.contains('is-busy');
+      var nearActive = nearBtn.classList.contains('is-active');
+      if (nearText && !nearBusy) {{
+        nearText.textContent = langValue(lang, nearActive ? 'near_active' : 'near_idle');
+      }}
+    }}
+
+    var moreBtn = document.getElementById('more');
+    if (moreBtn && !moreBtn.hidden) {{
+      var gridEl = document.getElementById('grid');
+      var totalCards = gridEl ? gridEl.querySelectorAll('.card').length : 0;
+      var visibleCards = gridEl ? gridEl.querySelectorAll('.card:not([hidden])').length : 0;
+      moreBtn.textContent = langValue(lang, 'show_more') + ' (' + Math.max(0, totalCards - visibleCards) + ')';
+    }}
+
+    refreshDetailLabels();
   }}
 
   var langBtn = document.getElementById('lang-btn');
@@ -1652,7 +2171,7 @@ def render_page(
     }}
     var input = select.querySelector('input[type=hidden]');
     var current = input ? input.value : '';
-    sheetTitle.textContent = select.dataset.title || 'Вибір';
+    sheetTitle.textContent = select.dataset.title || t('sheet_default');
     sheetList.innerHTML = '';
     options.forEach(function (opt) {{
       var value = String(opt[0]);
@@ -1752,12 +2271,12 @@ def render_page(
       nearBtn.disabled = !!busy;
     }};
     nearBtn.addEventListener('click', function () {{
-      setNearStatus('Визначаємо вашу геопозицію…');
-      setNearButton('Визначаємо місце…', true, true);
+      setNearStatus(t('near_geo_wait'));
+      setNearButton(t('near_geo_busy'), true, true);
       getLocation().then(function (loc) {{
         if (!loc || typeof loc.latitude !== 'number' || typeof loc.longitude !== 'number') {{
-          setNearStatus('Не вдалося отримати геопозицію. Дозвольте доступ у налаштуваннях Telegram.');
-          setNearButton('Шукати біля мене', false, false);
+          setNearStatus(t('near_geo_fail'));
+          setNearButton(t('near_idle'), false, false);
           return;
         }}
         if (!nearForm) return;
@@ -1767,8 +2286,8 @@ def render_page(
         if (lon) lon.value = loc.longitude;
         var addr = nearForm.querySelector('input[name="address"]');
         if (addr) addr.value = '';
-        setNearStatus('Геопозицію отримано. Шукаємо найближчі магазини…');
-        setNearButton('Шукаємо біля вас…', true, true);
+        setNearStatus(t('near_geo_done'));
+        setNearButton(t('near_geo_search'), true, true);
         if (typeof nearForm.requestSubmit === 'function') {{
           nearForm.requestSubmit();
         }} else {{
@@ -1899,6 +2418,7 @@ def render_page(
     if (errors) errors.innerHTML = data.errors_html || '';
     if (moreWrap) moreWrap.innerHTML = data.more_html || '';
     bindMoreButton();
+    applyLang(currentLang());
     loadFavoriteKeys();
   }}
 
@@ -1965,8 +2485,8 @@ def render_page(
         if (grid) {{
           grid.innerHTML = ''
             + '<div class="empty"><div class="empty-ico">⚠️</div>'
-            + '<h3>Не вдалося завантажити</h3>'
-            + '<p>Перевірте зʼєднання та спробуйте ще раз.</p></div>';
+            + '<h3>' + escapeHtml(t('live_error_title')) + '</h3>'
+            + '<p>' + escapeHtml(t('live_error_hint')) + '</p></div>';
         }}
         if (summary) summary.innerHTML = '';
       }})
@@ -2089,7 +2609,7 @@ def render_page(
     }}
     var input = select.querySelector('input[type=hidden]');
     var current = input ? input.value : '';
-    sheetTitle.textContent = select.dataset.title || 'Вибір';
+    sheetTitle.textContent = select.dataset.title || t('sheet_default');
     sheetList.innerHTML = '';
     options.forEach(function (opt) {{
       var value = String(opt[0]);
@@ -2157,7 +2677,7 @@ def render_page(
       if (!status) return;
       status.className = 'form-status';
       if (text.length < 3) {{
-        status.textContent = 'Напишіть хоча б кілька символів.';
+        status.textContent = t('fb_short');
         status.classList.add('is-error');
         return;
       }}
@@ -2170,10 +2690,10 @@ def render_page(
         username: user && user.username ? user.username : '',
         user_id: user && user.id ? String(user.id) : ''
       }};
-      status.textContent = 'Надсилаємо…';
+      status.textContent = t('fb_sending');
       if (sendBtn) {{
         sendBtn.disabled = true;
-        sendBtn.textContent = 'Надсилаємо…';
+        sendBtn.textContent = t('fb_sending');
       }}
       fetch('/api/feedback', {{
         method: 'POST',
@@ -2193,7 +2713,7 @@ def render_page(
         .then(function (out) {{
           if (out.ok && out.data && out.data.ok) {{
             status.className = 'form-status is-ok';
-            status.textContent = 'Дякуємо! Відгук надіслано адміністратору 🙌';
+            status.textContent = t('fb_thanks');
             if (textEl) textEl.value = '';
             return;
           }}
@@ -2201,12 +2721,12 @@ def render_page(
         }})
         .catch(function () {{
           status.className = 'form-status is-error';
-          status.textContent = 'Не вдалося надіслати. Спробуйте ще раз або скористайтеся кнопкою «Відгук» у боті.';
+          status.textContent = t('fb_failed');
         }})
         .finally(function () {{
           if (sendBtn) {{
             sendBtn.disabled = false;
-            sendBtn.textContent = 'Надіслати';
+            sendBtn.textContent = t('feedback_btn');
           }}
         }});
     }});
@@ -2220,7 +2740,7 @@ def render_page(
     btn.classList.toggle('is-active', !!active);
     btn.textContent = active ? '♥' : '♡';
     btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-    var label = active ? 'Прибрати з обраного' : 'Додати в обране';
+    var label = active ? t('fav_remove') : t('fav_add');
     btn.title = label;
     btn.setAttribute('aria-label', label);
   }}
@@ -2297,10 +2817,10 @@ def render_page(
     settings = settings || {{}};
     alertKey = key || '';
     if (alertProductEl) {{
-      var name = settings.name || (product && product.name) || 'Товар';
+      var name = settings.name || (product && product.name) || t('product_fallback');
       var price = settings.price != null ? settings.price : (product && product.price);
       alertProductEl.textContent = price != null
-        ? name + ' · ' + Number(price).toFixed(2) + ' грн'
+        ? name + ' · ' + Number(price).toFixed(2) + ' ' + t('cur')
         : name;
     }}
     setAlertMode(settings.mode || 'any');
@@ -2340,7 +2860,7 @@ def render_page(
         if (!isFinite(target) || target <= 0) {{
           if (alertStatus) {{
             alertStatus.className = 'form-status is-error';
-            alertStatus.textContent = 'Вкажіть цільову ціну більше нуля.';
+            alertStatus.textContent = t('alert_err_target');
           }}
           return;
         }}
@@ -2351,7 +2871,7 @@ def render_page(
         if (!isFinite(percent) || percent < 1 || percent > 90) {{
           if (alertStatus) {{
             alertStatus.className = 'form-status is-error';
-            alertStatus.textContent = 'Вкажіть знижку від 1 до 90%.';
+            alertStatus.textContent = t('alert_err_percent');
           }}
           return;
         }}
@@ -2361,17 +2881,17 @@ def render_page(
       alertSaveBtn.disabled = true;
       if (alertStatus) {{
         alertStatus.className = 'form-status';
-        alertStatus.textContent = 'Зберігаємо…';
+        alertStatus.textContent = t('alert_saving');
       }}
       favoriteRequest(payload).then(function (out) {{
         if (!out.ok || !out.data || !out.data.ok) throw new Error('failed');
-        toast('Сповіщення збережено 🔔');
+        toast(t('alert_saved'));
         closeAlertSheet();
         if (document.getElementById('favorites-grid')) loadFavorites();
       }}).catch(function () {{
         if (alertStatus) {{
           alertStatus.className = 'form-status is-error';
-          alertStatus.textContent = 'Не вдалося зберегти. Спробуйте ще раз.';
+          alertStatus.textContent = t('alert_save_failed');
         }}
       }}).finally(function () {{ alertSaveBtn.disabled = false; }});
     }});
@@ -2398,15 +2918,15 @@ def render_page(
       }} catch (err) {{
         item = {{}};
       }}
-      var name = String(item.name || 'Товар');
+      var name = String(item.name || t('product_fallback'));
       var store = String(item.store || '');
       var price = item.price != null ? Number(item.price) : null;
       var oldPrice = item.old_price != null ? Number(item.old_price) : null;
       var productUrl = String(item.url || '');
       var lines = ['🛒 ' + name];
       if (store) lines.push('🏪 ' + store);
-      if (price != null && isFinite(price)) lines.push('💰 ' + price.toFixed(2) + ' грн');
-      if (oldPrice != null && isFinite(oldPrice)) lines.push('Було: ' + oldPrice.toFixed(2) + ' грн');
+      if (price != null && isFinite(price)) lines.push('💰 ' + price.toFixed(2) + ' ' + t('cur'));
+      if (oldPrice != null && isFinite(oldPrice)) lines.push(t('share_was') + ' ' + oldPrice.toFixed(2) + ' ' + t('cur'));
       if (productUrl) lines.push(productUrl);
       var text = lines.join('\\n');
       var shareLink = 'https://t.me/share/url?url='
@@ -2440,14 +2960,14 @@ def render_page(
         setFavoriteButton(btn, !active);
         if (out.data.keys) applyFavoriteKeys(out.data.keys);
         if (!active) {{
-          toast('Додано в обране ⭐');
+          toast(t('toast_added'));
           openAlertSheet(product, key, {{
             mode: 'any',
             name: product.name,
             price: product.price
           }});
         }} else {{
-          toast('Прибрано з обраного');
+          toast(t('toast_removed'));
           var card = btn.closest('.card');
           if (card && card.parentElement && card.parentElement.id === 'favorites-grid') {{
             card.remove();
@@ -2457,11 +2977,11 @@ def render_page(
       .catch(function (err) {{
         var message = err && err.message ? err.message : '';
         if (message === 'no-init' || message === 'unauthorized') {{
-          toast('Відкрийте Mini App через Telegram');
+          toast(t('toast_open_tg'));
         }} else if (message === 'limit') {{
-          toast('Ліміт 100 товарів в обраному');
+          toast(t('toast_limit'));
         }} else {{
-          toast('Не вдалося. Спробуйте ще раз');
+          toast(t('toast_error'));
         }}
       }})
       .finally(function () {{ btn.disabled = false; }});
@@ -2475,12 +2995,11 @@ def render_page(
     var init = initData();
     if (!init) {{
       if (favoritesStatus) {{
-        favoritesStatus.textContent =
-          'Відкрийте Mini App через Telegram, щоб бачити обране.';
+        favoritesStatus.textContent = t('favorites_need_tg');
       }}
       return;
     }}
-    if (favoritesStatus) favoritesStatus.textContent = 'Завантажуємо обране…';
+    if (favoritesStatus) favoritesStatus.textContent = t('favorites_loading');
     fetch('/api/favorites?format=html', {{
       headers: {{ 'X-Telegram-Init-Data': init }}
     }})
@@ -2489,19 +3008,314 @@ def render_page(
         if (!data || !data.ok) throw new Error('failed');
         favoritesGrid.innerHTML = data.html || '';
         if (data.keys) applyFavoriteKeys(data.keys);
+        applyLang(currentLang());
         if (favoritesStatus) {{
           favoritesStatus.textContent = data.count
             ? ''
-            : 'У вас поки немає обраного. Натисніть ♡ на картці товару в пошуку або акціях.';
+            : t('favorites_empty');
         }}
       }})
       .catch(function () {{
         if (favoritesStatus) {{
-          favoritesStatus.textContent =
-            'Не вдалося завантажити обране. Спробуйте оновити сторінку.';
+          favoritesStatus.textContent = t('favorites_error');
         }}
       }});
   }}
+
+  // --- Деталі товару: модальне вікно з описом, складом і характеристиками ---
+  var detailBackdrop = document.getElementById('detail-backdrop');
+  var detailCloseBtn = document.getElementById('detail-close');
+  var detailExternal = document.getElementById('detail-external');
+  var detailState = {{ product: null, data: null, statusKey: '' }};
+  var detailCache = {{}};
+  var DETAIL_SALE_CLASS = {{ weighted: 'tag-weight', piece: 'tag-piece', packed: 'tag-packed' }};
+
+  function setDetailText(id, text) {{
+    var el = document.getElementById(id);
+    if (el) el.textContent = text == null ? '' : String(text);
+  }}
+
+  function renderDetailThumb(image, name) {{
+    var box = document.getElementById('detail-thumb');
+    if (!box) return;
+    box.innerHTML = '';
+    box.classList.remove('is-fallback');
+    var fallback = document.createElement('span');
+    fallback.className = 'img-fallback';
+    fallback.setAttribute('aria-hidden', 'true');
+    fallback.textContent = '🛍️';
+    if (image) {{
+      var img = document.createElement('img');
+      img.alt = name || '';
+      img.loading = 'eager';
+      img.onerror = function () {{
+        img.remove();
+        box.classList.add('is-fallback');
+      }};
+      img.src = image;
+      box.appendChild(img);
+    }} else {{
+      box.classList.add('is-fallback');
+    }}
+    box.appendChild(fallback);
+  }}
+
+  function updateDetailExternal() {{
+    if (!detailExternal) return;
+    var product = detailState && detailState.product ? detailState.product : {{}};
+    var data = detailState && detailState.data ? detailState.data : {{}};
+    var url = data.url || product.url || '';
+    if (url) {{
+      detailExternal.href = url;
+      detailExternal.hidden = false;
+      detailExternal.textContent = t('detail_open');
+    }} else {{
+      detailExternal.hidden = true;
+      detailExternal.removeAttribute('href');
+    }}
+  }}
+
+  function renderDetailBase(product) {{
+    product = product || {{}};
+    var unit = product.price_unit === 'кг' ? t('cur_kg') : t('cur');
+    var discount = Number(product.discount_percent || 0);
+    renderDetailThumb(product.image, product.name);
+    setDetailText('detail-store', product.store || '');
+    setDetailText('detail-title', product.name || t('product_fallback'));
+    setDetailText('detail-weight', product.weight || '');
+
+    var prices = document.getElementById('detail-prices');
+    if (prices) {{
+      var html = '';
+      html += '<span class="detail-price">' + Number(product.price || 0).toFixed(2)
+        + ' <small>' + escapeHtml(unit) + '</small></span>';
+      if (product.old_price != null) {{
+        html += '<span class="old">' + Number(product.old_price).toFixed(2)
+          + ' ' + escapeHtml(unit) + '</span>';
+      }}
+      if (discount) html += '<span class="discount">−' + discount + '%</span>';
+      prices.innerHTML = html;
+    }}
+
+    var noteEl = document.getElementById('detail-note');
+    if (noteEl) {{
+      if (product.price_note) {{
+        noteEl.textContent = 'ℹ️ ' + t('atb_note');
+        noteEl.hidden = false;
+      }} else {{
+        noteEl.textContent = '';
+        noteEl.hidden = true;
+      }}
+    }}
+
+    var chips = document.getElementById('detail-chips');
+    if (chips) {{
+      var chipHtml = '';
+      var sale = product.sale_type || '';
+      if (sale) {{
+        var cls = DETAIL_SALE_CLASS[sale] || 'tag-packed';
+        chipHtml += '<span class="tag ' + cls + '">' + escapeHtml(t('sale_' + sale)) + '</span>';
+      }}
+      if (product.on_sale && !discount) {{
+        chipHtml += '<span class="tag tag-action">' + escapeHtml(t('badge_action')) + '</span>';
+      }}
+      chips.innerHTML = chipHtml;
+    }}
+    updateDetailExternal();
+  }}
+
+  function setDetailSection(wrapId, textId, text) {{
+    var wrap = document.getElementById(wrapId);
+    var el = document.getElementById(textId);
+    if (!wrap || !el) return;
+    var clean = String(text == null ? '' : text).trim();
+    if (clean) {{
+      el.textContent = clean;
+      wrap.hidden = false;
+    }} else {{
+      el.textContent = '';
+      wrap.hidden = true;
+    }}
+  }}
+
+  function renderDetailChars(list) {{
+    var wrap = document.getElementById('detail-char-wrap');
+    var box = document.getElementById('detail-chars');
+    if (!wrap || !box) return;
+    box.innerHTML = '';
+    var items = Array.isArray(list) ? list.filter(function (item) {{
+      return item && item.name && item.value;
+    }}) : [];
+    if (!items.length) {{
+      wrap.hidden = true;
+      return;
+    }}
+    items.forEach(function (item) {{
+      var dt = document.createElement('dt');
+      dt.textContent = String(item.name);
+      var dd = document.createElement('dd');
+      dd.textContent = String(item.value);
+      box.appendChild(dt);
+      box.appendChild(dd);
+    }});
+    wrap.hidden = false;
+  }}
+
+  function renderDetailData(data) {{
+    data = data || {{}};
+    if (!detailState) return;
+    detailState.data = data;
+    if (data.image && detailState.product && !detailState.product.image) {{
+      detailState.product.image = data.image;
+      renderDetailThumb(data.image, detailState.product.name);
+    }}
+    setDetailSection('detail-desc-wrap', 'detail-desc', data.description);
+    setDetailSection('detail-ing-wrap', 'detail-ing', data.ingredients);
+    renderDetailChars(data.characteristics);
+    updateDetailExternal();
+  }}
+
+  function setDetailStatus(key) {{
+    if (detailState) detailState.statusKey = key || '';
+    var status = document.getElementById('detail-status');
+    if (status) status.textContent = key ? t(key) : '';
+  }}
+
+  function loadDetail(product) {{
+    var spinner = document.getElementById('detail-spinner');
+    setDetailSection('detail-desc-wrap', 'detail-desc', '');
+    setDetailSection('detail-ing-wrap', 'detail-ing', '');
+    renderDetailChars([]);
+    var url = product && product.url ? String(product.url) : '';
+    if (url && detailCache[url]) {{
+      if (spinner) spinner.hidden = true;
+      setDetailStatus('');
+      renderDetailData(detailCache[url]);
+      return;
+    }}
+    if (!url) {{
+      if (spinner) spinner.hidden = true;
+      setDetailStatus('detail_unavailable');
+      return;
+    }}
+    setDetailStatus('detail_loading');
+    if (spinner) spinner.hidden = false;
+    fetch('/api/product/details?url=' + encodeURIComponent(url))
+      .then(function (res) {{
+        return res.json().then(function (payload) {{
+          return {{ ok: res.ok, data: payload }};
+        }}).catch(function () {{
+          return {{ ok: false, data: {{}} }};
+        }});
+      }})
+      .then(function (out) {{
+        if (!detailState || detailState.product !== product) return;
+        if (spinner) spinner.hidden = true;
+        var data = out.data || {{}};
+        if (out.ok && data.ok) {{
+          detailCache[url] = data;
+          setDetailStatus('');
+          renderDetailData(data);
+        }} else {{
+          setDetailStatus('detail_unavailable');
+        }}
+      }})
+      .catch(function () {{
+        if (!detailState || detailState.product !== product) return;
+        if (spinner) spinner.hidden = true;
+        setDetailStatus('detail_unavailable');
+      }});
+  }}
+
+  function openDetail(product) {{
+    if (!detailBackdrop || !product) return;
+    detailState = {{ product: product, data: null, statusKey: '' }};
+    renderDetailBase(product);
+    loadDetail(product);
+    detailBackdrop.hidden = false;
+    document.body.classList.add('modal-open');
+    if (detailCloseBtn) {{
+      try {{ detailCloseBtn.focus({{ preventScroll: true }}); }} catch (err) {{}}
+    }}
+    if (tg && tg.HapticFeedback && tg.HapticFeedback.impactOccurred) {{
+      try {{ tg.HapticFeedback.impactOccurred('light'); }} catch (err) {{}}
+    }}
+  }}
+
+  function closeDetail() {{
+    if (!detailBackdrop) return;
+    detailBackdrop.hidden = true;
+    document.body.classList.remove('modal-open');
+    if (detailState) {{
+      detailState.product = null;
+      detailState.data = null;
+      detailState.statusKey = '';
+    }}
+  }}
+
+  function refreshDetailLabels() {{
+    if (typeof detailState === 'undefined' || !detailState || !detailState.product) return;
+    renderDetailBase(detailState.product);
+    if (detailState.data) renderDetailData(detailState.data);
+    var status = document.getElementById('detail-status');
+    if (status) status.textContent = detailState.statusKey ? t(detailState.statusKey) : '';
+  }}
+
+  if (detailCloseBtn) detailCloseBtn.addEventListener('click', closeDetail);
+  if (detailBackdrop) {{
+    detailBackdrop.addEventListener('click', function (e) {{
+      if (e.target === detailBackdrop) closeDetail();
+    }});
+  }}
+  if (detailExternal) {{
+    detailExternal.addEventListener('click', function (e) {{
+      var href = detailExternal.getAttribute('href');
+      if (tg && typeof tg.openLink === 'function' && href) {{
+        e.preventDefault();
+        tg.openLink(href);
+      }}
+    }});
+  }}
+
+  document.addEventListener('click', function (e) {{
+    if (!e.target || typeof e.target.closest !== 'function') return;
+    var card = e.target.closest('.card[data-product]');
+    if (!card) return;
+    if (e.target.closest('.fav-btn, .alert-btn, .share-btn, a, button, input, label')) return;
+    var product = {{}};
+    try {{
+      product = JSON.parse(card.getAttribute('data-product') || '{{}}');
+    }} catch (err) {{
+      product = {{}};
+    }}
+    openDetail(product);
+  }});
+
+  document.addEventListener('keydown', function (e) {{
+    if (e.key === 'Escape') {{
+      if (detailBackdrop && !detailBackdrop.hidden) {{
+        closeDetail();
+        return;
+      }}
+      if (alertBackdrop && !alertBackdrop.hidden) {{
+        closeAlertSheet();
+        return;
+      }}
+    }}
+    if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+    var active = document.activeElement;
+    if (!active || !active.classList || !active.classList.contains('card')) return;
+    var card = active.closest('.card[data-product]');
+    if (!card) return;
+    e.preventDefault();
+    var product = {{}};
+    try {{
+      product = JSON.parse(card.getAttribute('data-product') || '{{}}');
+    }} catch (err) {{
+      product = {{}};
+    }}
+    openDetail(product);
+  }});
 
   loadFavoriteKeys();
   loadFavorites();
@@ -2885,6 +3699,20 @@ class Handler(BaseHTTPRequestHandler):
                     "html": "".join(render_card(item) for item in products),
                 },
             )
+            return
+
+        if parsed.path == "/api/product/details":
+            # Деталі товару не потребують локації чи авторизації.
+            url = (params.get("url") or [""])[0].strip()
+            if not url:
+                self._send_json(400, {"ok": False, "error": "missing_url"})
+                return
+            try:
+                details = get_product_details(url)
+            except Exception as exc:  # noqa: BLE001 — картка має працювати без деталей
+                print(f"[details] Помилка: {exc}", flush=True)
+                details = {"ok": False, "error": "failed"}
+            self._send_json(200 if details.get("ok") else 400, details)
             return
 
         query = (params.get("q") or [""])[0].strip()
