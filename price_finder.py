@@ -78,6 +78,14 @@ KYIV_CENTER = (50.4501, 30.5234)
 ATB_STORES_URL = "https://www.atbmarket.com/site/getstoresgeo"
 ATB_HOME_URL = "https://www.atbmarket.com/"
 
+# Повний пошук АТБ: сторінка /sch віддає по 34 товари з уже порахованою
+# ціною для обраного магазину (cookie nstore_id) — саме та ціна, що й у
+# JSON-LD сторінки товару. Тому не треба добивати ціну окремими запитами.
+ATB_SEARCH_URL = "https://www.atbmarket.com/sch"
+ATB_SEARCH_PAGE_SIZE = 34
+ATB_SEARCH_WORKERS = 3
+ATB_SEARCH_BATCH = 3
+
 # --- Точні ціни АТБ зі сторінок товарів (первинне джерело для АТБ) ---
 # Сторінка товару віддає реальну ціну полиці у JSON-LD (лежить у перших ~7 КБ).
 # Ціна залежить від магазину: сайт бере його з cookie nstore_id, тому кеш
@@ -1043,7 +1051,186 @@ def _enrich_atb_products(products: list[Product], store_id: Optional[str]) -> No
         )
 
 
+def _atb_abs_url(href: str) -> str:
+    """Абсолютне посилання на товар АТБ (у розмітці воно відносне)."""
+    href = (href or "").strip()
+    if not href:
+        return ""
+    if href.startswith("http://") or href.startswith("https://"):
+        return href
+    if not href.startswith("/"):
+        href = "/" + href
+    return "https://www.atbmarket.com" + href
+
+
+def _atb_card_image(card) -> str:
+    img = card.select_one("img.catalog-item__img")
+    if img is not None:
+        src = img.get("src") or img.get("data-src") or ""
+        if src:
+            return src
+    source = card.select_one("picture source")
+    if source is not None:
+        srcset = source.get("srcset") or ""
+        if srcset:
+            return srcset.split()[0]
+    return ""
+
+
+def _parse_atb_search_page(html: str) -> tuple[list[Product], int]:
+    """Розбирає сторінку пошуку АТБ у список товарів.
+
+    Повертає (товари, кількість карток у розмітці) — кількість потрібна, щоб
+    зрозуміти, чи сторінка була останньою.
+    """
+    soup = BeautifulSoup(html or "", "html.parser")
+    cards = soup.select("article.catalog-item")
+    products: list[Product] = []
+    for card in cards:
+        title = card.select_one(".catalog-item__title a")
+        if title is None:
+            continue
+        name = title.get_text(" ", strip=True)
+        url = _atb_abs_url(title.get("href") or "")
+        if not name or not url:
+            continue
+
+        # У картці може бути два блоки ціни: ціна за кг та ціна за штуку.
+        # Показується лише один (без атрибута hidden) — його й беремо.
+        price_block = None
+        for candidate in card.select(".catalog-item__product-price"):
+            if not candidate.has_attr("hidden"):
+                price_block = candidate
+                break
+        if price_block is None:
+            continue
+
+        top = price_block.select_one("data.product-price__top")
+        price = _to_float(top.get("value")) if top is not None else None
+        if price is None or price <= 0:
+            continue
+        bottom = price_block.select_one("data.product-price__bottom")
+        old_price = _to_float(bottom.get("value")) if bottom is not None else None
+
+        unit_el = price_block.select_one(".product-price__unit")
+        unit_text = unit_el.get_text(strip=True) if unit_el is not None else ""
+        price_unit = "кг" if unit_text == "/кг" else "шт"
+        # Для вагових (ціна за кг) вагу з назви не вигадуємо.
+        weight = "" if price_unit == "кг" else extract_weight(name)
+
+        product = make_product(
+            "АТБ",
+            name,
+            price,
+            url,
+            weight,
+            old_price,
+            price_unit=price_unit,
+            explicit_weighted=(price_unit == "кг"),
+            image=_atb_card_image(card),
+            on_sale=old_price is not None,
+        )
+        if product:
+            products.append(product)
+    return products, len(cards)
+
+
+def _atb_search_fetch_page(
+    query: str, page: int, store_id: Optional[str]
+) -> tuple[list[Product], int]:
+    params = {"query": query}
+    if page > 1:
+        params["page"] = str(page)
+    shop_id = str(store_id or "").strip()
+    # Ціна на сторінці пошуку залежить від обраного магазину (cookie).
+    cookies = {"nstore_id": shop_id} if shop_id.isdigit() else None
+    resp = get(
+        ATB_SEARCH_URL,
+        params=params,
+        headers={
+            **HEADERS,
+            "Accept": (
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            ),
+        },
+        cookies=cookies,
+        timeout=TIMEOUT,
+    )
+    return _parse_atb_search_page(resp.text)
+
+
+def _search_atb_site(
+    query: str, limit: int, store_id: Optional[str]
+) -> list[Product]:
+    """Повний пошук АТБ через сторінку /sch (усі сторінки, паралельно)."""
+    if limit <= 0:
+        return []
+    page_size = ATB_SEARCH_PAGE_SIZE
+    max_pages = max(1, math.ceil(limit / page_size))
+    products: list[Product] = []
+    seen_urls: set[str] = set()
+
+    def collect(batch: tuple[list[Product], int]) -> int:
+        batch_products, card_count = batch
+        for product in batch_products:
+            if len(products) >= limit:
+                break
+            key = product.url or f"{product.name}|{product.weight}"
+            if key in seen_urls:
+                continue
+            seen_urls.add(key)
+            products.append(product)
+        return card_count
+
+    page = 1
+    while page <= max_pages and len(products) < limit:
+        batch_end = min(page + ATB_SEARCH_BATCH, max_pages + 1)
+        pages = list(range(page, batch_end))
+        results: dict[int, Optional[tuple[list[Product], int]]] = {}
+        with ThreadPoolExecutor(
+            max_workers=min(ATB_SEARCH_WORKERS, len(pages))
+        ) as executor:
+            futures = {
+                executor.submit(_atb_search_fetch_page, query, p, store_id): p
+                for p in pages
+            }
+            for future in as_completed(futures):
+                p = futures[future]
+                try:
+                    results[p] = future.result()
+                except Exception:  # noqa: BLE001 — одну сторінку можна пропустити
+                    results[p] = None
+
+        last_page = False
+        for p in pages:
+            result = results.get(p)
+            if result is None:
+                continue
+            if collect(result) < page_size:
+                last_page = True
+                break
+            if len(products) >= limit:
+                break
+        if last_page or len(products) >= limit:
+            break
+        page = batch_end
+    return products[:limit]
+
+
 def search_atb(query: str, limit: int, location: dict | None = None) -> list[Product]:
+    atb_shop = (location or {}).get("atb") or {}
+    store_id = str(atb_shop.get("id") or "").strip() or None
+    try:
+        products = _search_atb_site(query, limit, store_id)
+    except Exception:  # noqa: BLE001 — сайт може відповісти не так, як очікуємо
+        products = []
+    if products:
+        return products
+    # Резерв: старий API пошуку + уточнення ціни зі сторінок товарів.
+    return _search_atb_api(query, limit, location)
+
+
+def _search_atb_api(query: str, limit: int, location: dict | None = None) -> list[Product]:
     atb_shop = (location or {}).get("atb") or {}
     params = {
         "id": ATB_MS_ID,
@@ -1249,25 +1436,74 @@ def search_varus(query: str, limit: int, location: dict | None = None) -> list[P
     return products
 
 
-def search_novus(query: str, limit: int, location: dict | None = None) -> list[Product]:
-    novus_shop = (location or {}).get("novus") or {}
-    shop_id = str(novus_shop.get("id") or "")
-    if shop_id:
-        # Сайт зберігає обраний магазин у cookie novus_shop.
-        session = _session()
-        session.cookies.set("novus_shop", shop_id, domain=".novus.ua", path="/")
-        resp = session.get(
-            "https://novus.ua/catalogsearch/result/",
-            params={"q": query},
-            headers={**HEADERS, "Accept": "text/html"},
-            timeout=TIMEOUT,
-        )
-    else:
-        resp = get("https://novus.ua/catalogsearch/result/", params={"q": query})
-    soup = BeautifulSoup(resp.text, "html.parser")
+NOVUS_SEARCH_URL = "https://novus.ua/catalogsearch/result/"
+NOVUS_GRAPHQL_URL = "https://novus.ua/graphql"
+# Сайт віддає максимум 48 товарів на сторінку; більше значення скидає до 12.
+NOVUS_PAGE_SIZE = 48
+NOVUS_FETCH_WORKERS = 4
 
+
+def _novus_gql_total(query: str) -> Optional[int]:
+    """Швидко дізнаємось загальну кількість товарів через GraphQL.
+
+    GraphQL повертає інші (застарілі) фінальні ціни, тому беремо звідти лише
+    лічильник, а ціни — зі звичайної сторінки пошуку.
+    """
+    gql = "{products(search:%s,pageSize:1){total_count}}" % json.dumps(
+        query, ensure_ascii=False
+    )
+    try:
+        resp = post(
+            NOVUS_GRAPHQL_URL,
+            json={"query": gql},
+            headers={
+                **HEADERS,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+            timeout=8,
+        )
+        payload = resp.json().get("data") or {}
+        total = (payload.get("products") or {}).get("total_count")
+        if isinstance(total, int) and total >= 0:
+            return total
+    except Exception:  # noqa: BLE001 — без лічильника працює старий шлях
+        return None
+    return None
+
+
+def _novus_fetch_page(query: str, page: int, shop_id: str):
+    params = {"q": query, "product_list_limit": NOVUS_PAGE_SIZE}
+    if page > 1:
+        params["p"] = str(page)
+    # Магазин сайт бере з cookie novus_shop — ціни/наявність залежать від нього.
+    cookies = {"novus_shop": shop_id} if shop_id else None
+    resp = get(
+        NOVUS_SEARCH_URL,
+        params=params,
+        headers={**HEADERS, "Accept": "text/html"},
+        cookies=cookies,
+        timeout=TIMEOUT,
+    )
+    return BeautifulSoup(resp.text, "html.parser")
+
+
+def _novus_total(soup) -> Optional[int]:
+    amount = soup.select_one(".toolbar-amount")
+    if amount is None:
+        return None
+    text = amount.get_text(" ", strip=True)
+    match = re.search(r"\bз\s+(\d+)", text) or re.search(r"(\d+)\s+елемент", text)
+    if match:
+        return int(match.group(1))
+    return None
+
+
+def _novus_parse_products(soup, limit: int) -> list[Product]:
     products: list[Product] = []
-    for card in soup.select("li.product-item")[:limit]:
+    for card in soup.select("li.product-item"):
+        if len(products) >= limit:
+            break
         name_el = card.select_one(".product-item-link")
         link_el = card.select_one("a.product-item-photo")
         price_el = card.select_one('[data-price-type="finalPrice"]')
@@ -1292,6 +1528,85 @@ def search_novus(query: str, limit: int, location: dict | None = None) -> list[P
         if product:
             products.append(product)
     return products
+
+
+def _novus_fetch_pages(
+    query: str, pages: list[int], shop_id: str
+) -> dict[int, Any]:
+    soups: dict[int, Any] = {}
+    with ThreadPoolExecutor(max_workers=min(NOVUS_FETCH_WORKERS, len(pages))) as executor:
+        futures = {
+            executor.submit(_novus_fetch_page, query, page, shop_id): page
+            for page in pages
+        }
+        for future in as_completed(futures):
+            page = futures[future]
+            try:
+                soups[page] = future.result()
+            except Exception:  # noqa: BLE001 — пропускаємо лише цю сторінку
+                soups[page] = None
+    return soups
+
+
+def search_novus(query: str, limit: int, location: dict | None = None) -> list[Product]:
+    novus_shop = (location or {}).get("novus") or {}
+    shop_id = str(novus_shop.get("id") or "").strip()
+    if limit <= 0:
+        return []
+
+    total = _novus_gql_total(query)
+    if total == 0:
+        return []
+
+    page_count: Optional[int]
+    if total is not None:
+        page_count = max(1, math.ceil(min(total, limit) / NOVUS_PAGE_SIZE))
+    else:
+        # Лічильник недоступний: беремо першу сторінку й дивимось toolbar.
+        first = _novus_fetch_page(query, 1, shop_id)
+        products = _novus_parse_products(first, limit)
+        html_total = _novus_total(first)
+        if html_total is not None:
+            page_count = max(
+                1, math.ceil(min(html_total, limit) / NOVUS_PAGE_SIZE)
+            )
+        else:
+            page_count = max(1, math.ceil(limit / NOVUS_PAGE_SIZE))
+        rest = list(range(2, page_count + 1))
+        if rest:
+            soups = _novus_fetch_pages(query, rest, shop_id)
+            for page in rest:
+                soup = soups.get(page)
+                if soup is None:
+                    continue
+                batch = _novus_parse_products(soup, limit - len(products))
+                if not batch:
+                    break
+                products.extend(batch)
+                if len(products) >= limit:
+                    break
+        return products[:limit]
+
+    pages = list(range(1, page_count + 1))
+    soups = _novus_fetch_pages(query, pages, shop_id)
+    products: list[Product] = []
+    seen_urls: set[str] = set()
+    for page in pages:
+        soup = soups.get(page)
+        if soup is None:
+            continue
+        batch = _novus_parse_products(soup, limit - len(products))
+        for product in batch:
+            key = product.url or f"{product.name}|{product.weight}"
+            if key in seen_urls:
+                continue
+            seen_urls.add(key)
+            products.append(product)
+            if len(products) >= limit:
+                break
+        if len(products) >= limit:
+            break
+    return products[:limit]
 
 
 def search_thrash(query: str, limit: int, location: dict | None = None) -> list[Product]:
