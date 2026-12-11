@@ -687,7 +687,6 @@ def make_product(
     *,
     price_unit: str = "шт",
     explicit_weighted: Optional[bool] = None,
-    display_price=None,
     form: Optional[str] = None,
     image: str = "",
     on_sale: bool = False,
@@ -702,11 +701,14 @@ def make_product(
 
     clean_name = " ".join(str(name).split())
     weight_text = str(weight or "").strip()
-    if not weight_text or len(weight_text) > 20 or weight_text == clean_name:
+    if weight_text == clean_name:
+        # Деякі API не мають окремого поля ваги й передають назву товару.
+        # Тоді вагу беремо з назви, але ніколи не дублюємо саму назву.
+        weight_text = extract_weight(clean_name)
+    elif not weight_text or len(weight_text) > 20:
         weight_text = extract_weight(clean_name) or weight_text
 
     kg, litres = parse_amount(weight_text or clean_name)
-    _ = display_price
 
     old_f: Optional[float] = None
     try:
@@ -747,36 +749,82 @@ def make_product(
     )
 
 
+def _chunks(items: list[Any], size: int) -> list[list[Any]]:
+    size = max(1, size)
+    return [items[i : i + size] for i in range(0, len(items), size)]
+
+
 def search_silpo(
     query: str,
     limit: int,
     branch_id: str | None = None,
     location: dict | None = None,
 ) -> list[Product]:
-    """Ціни конкретного відділення; без branch_id — типове відділення."""
+    """Ціни конкретного відділення; без branch_id — типове відділення.
+
+    API віддає загальну кількість (`total`) і підтримує `offset`, тому
+    забираємо всі сторінки, а не лише перші `limit` товарів.
+    """
     branch = (branch_id or SILPO_BRANCH).strip()
     url = f"https://sf-ecom-api.silpo.ua/v1/uk/branches/{branch}/products"
-    resp = get(
-        url,
-        params={"search": query, "limit": limit, "inStock": "true"},
-        headers={**HEADERS, "Accept": "application/json"},
-    )
-    items = resp.json().get("items", [])
+    page_size = min(100, max(20, int(limit)))
+    items_by_key: dict[str, dict] = {}
+    offset = 0
+    total: Optional[int] = None
+    while len(items_by_key) < limit:
+        resp = get(
+            url,
+            params={
+                "search": query,
+                "limit": page_size,
+                "offset": offset,
+                "inStock": "true",
+            },
+            headers={**HEADERS, "Accept": "application/json"},
+        )
+        payload = resp.json()
+        items = payload.get("items") or []
+        if not isinstance(items, list) or not items:
+            break
+        page_total = payload.get("total")
+        if isinstance(page_total, int) and page_total >= 0:
+            total = page_total
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("slug") or item.get("id") or item.get("title") or "")
+            if key and key not in items_by_key:
+                items_by_key[key] = item
+        offset += len(items)
+        if total is not None and offset >= total:
+            break
+        if len(items) < page_size:
+            break
+
     products: list[Product] = []
-    for item in items:
+    for item in list(items_by_key.values())[:limit]:
         ratio = str(item.get("ratio") or "").lower()
         weighted = bool(item.get("weighted")) or ratio in ("кг", "kg")
-        display_price = item.get("displayPrice") if weighted else None
+        if weighted:
+            # Для вагових товарів `price`/`oldPrice` — ціна за кілограм,
+            # а `displayPrice` — за 100 г. Показуємо ціну за 1 кг, щоб
+            # знижка й ціна за одиницю не розходилися з іншими мережами.
+            weight_text = "1 кг"
+            price_unit = "кг"
+        else:
+            weight_text = str(
+                item.get("displayRatio") or item.get("ratio") or ""
+            ).strip()
+            price_unit = "шт"
         product = make_product(
             "Сільпо",
             item.get("title", ""),
             item.get("price"),
             f"https://silpo.ua/product/{item.get('slug', '')}",
-            item.get("displayRatio") or item.get("ratio") or "",
+            weight_text,
             item.get("oldPrice"),
-            price_unit="кг" if weighted else "шт",
+            price_unit=price_unit,
             explicit_weighted=weighted,
-            display_price=display_price,
             image=f"{SILPO_IMG_BASE}{item.get('icon', '')}" if item.get("icon") else "",
             on_sale=bool(
                 item.get("oldPrice")
@@ -1063,43 +1111,72 @@ def search_atb(query: str, limit: int, location: dict | None = None) -> list[Pro
     return products
 
 
-def search_varus(query: str, limit: int, location: dict | None = None) -> list[Product]:
-    varus_shop = (location or {}).get("varus") or {}
+def _format_weight(value) -> str:
+    """Вага з числового поля API: грами або кілограми — у звичний текст."""
+    if value is None or value == "":
+        return ""
+    if isinstance(value, str) and re.search(r"[^\W\d_]", value, re.UNICODE):
+        # Уже текст із одиницями ("900 г", "1 кг") — лишаємо як є.
+        return value.strip()
     try:
-        shop_id = int(varus_shop.get("id") or VARUS_SHOP_ID)
+        amount = float(value)
     except (TypeError, ValueError):
-        shop_id = VARUS_SHOP_ID
-    resp = get(
-        "https://api.multisearch.io/",
-        params={
-            "id": VARUS_MS_ID,
-            "key": VARUS_MS_KEY,
-            "query": query,
-            "lang": "uk",
-            "categories": "0",
-            "limit": str(max(limit, 18)),
-            "uid": str(uuid.uuid4()),
-        },
-        headers={
-            **HEADERS,
-            "Accept": "application/json",
-            "Origin": "https://varus.ua",
-            "Referer": "https://varus.ua/",
-        },
-    )
-    results = resp.json().get("results")
-    if not isinstance(results, dict):
-        return []
+        return ""
+    if amount <= 0:
+        return ""
+    # Варус віддає вагу в грамах (навіть для дрібниць на кшталт "7 г").
+    if amount >= 1000 and abs(amount % 1000) < 1e-6:
+        return f"{int(amount // 1000)} кг"
+    return f"{amount:g} г"
 
+
+def _varus_search_ids(query: str, limit: int) -> list[str]:
+    """ID товарів Варуса з посторінковим добором (API віддає до 50 за раз)."""
+    page_size = min(50, max(20, int(limit)))
     ids: list[str] = []
-    for raw_id in results.get("ids") or []:
-        product_id = str(raw_id).split("_")[0]
-        if product_id.isdigit() and product_id not in ids:
-            ids.append(product_id)
-    ids = ids[: min(limit, 20)]
-    if not ids:
-        return []
+    seen: set[str] = set()
+    offset = 0
+    while len(ids) < limit:
+        resp = get(
+            "https://api.multisearch.io/",
+            params={
+                "id": VARUS_MS_ID,
+                "key": VARUS_MS_KEY,
+                "query": query,
+                "lang": "uk",
+                "categories": "0",
+                "limit": str(page_size),
+                "offset": str(offset),
+                "uid": str(uuid.uuid4()),
+            },
+            headers={
+                **HEADERS,
+                "Accept": "application/json",
+                "Origin": "https://varus.ua",
+                "Referer": "https://varus.ua/",
+            },
+        )
+        page = list((resp.json().get("results") or {}).get("ids") or [])
+        if not page:
+            break
+        added = 0
+        for raw_id in page:
+            product_id = str(raw_id).split("_")[0]
+            if product_id.isdigit() and product_id not in seen:
+                seen.add(product_id)
+                ids.append(product_id)
+                added += 1
+                if len(ids) >= limit:
+                    break
+        offset += len(page)
+        if added == 0:
+            break
+        if len(page) < page_size:
+            break
+    return ids[:limit]
 
+
+def _varus_fetch_chunk(ids: list[str], shop_id: int) -> list[Optional[dict]]:
     fields = (
         "id sku name urlKey weight "
         "regionalPriceInfo{price specialPrice promoPrice} "
@@ -1121,36 +1198,54 @@ def search_varus(query: str, limit: int, location: dict | None = None) -> list[P
         },
     )
     data = resp.json().get("data") or {}
+    return [data.get(f"p{i}") for i in range(len(ids))]
+
+
+def search_varus(query: str, limit: int, location: dict | None = None) -> list[Product]:
+    varus_shop = (location or {}).get("varus") or {}
+    try:
+        shop_id = int(varus_shop.get("id") or VARUS_SHOP_ID)
+    except (TypeError, ValueError):
+        shop_id = VARUS_SHOP_ID
+
+    ids = _varus_search_ids(query, limit)
+    if not ids:
+        return []
+
+    # GraphQL приймає кілька товарів в одному запиті; вантажимо частинами
+    # паралельно, щоб не робити десятки послідовних запитів.
+    chunks = _chunks(ids, 50)
+    workers = max(1, min(4, len(chunks)))
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        groups = list(executor.map(lambda chunk: _varus_fetch_chunk(chunk, shop_id), chunks))
 
     products: list[Product] = []
-    for item in data.values():
-        if not item:
-            continue
-        availability = item.get("availability") or {}
-        if availability.get("available") is False and availability.get("inStock") is False:
-            continue
+    for group in groups:
+        for item in group:
+            if not item:
+                continue
+            availability = item.get("availability") or {}
+            if availability.get("available") is False and availability.get("inStock") is False:
+                continue
 
-        price_info = item.get("regionalPriceInfo") or {}
-        special = price_info.get("specialPrice") or 0
-        promo = price_info.get("promoPrice") or 0
-        regular = price_info.get("price") or 0
-        price = special or promo or regular
-        old_price = regular if (special or promo) and regular > price else None
+            price_info = item.get("regionalPriceInfo") or {}
+            special = _to_float(price_info.get("specialPrice")) or 0.0
+            promo = _to_float(price_info.get("promoPrice")) or 0.0
+            regular = _to_float(price_info.get("price")) or 0.0
+            price = special or promo or regular
+            old_price = regular if (special or promo) and regular > price else None
 
-        weight = item.get("weight")
-        weight_text = f"{int(float(weight))} г" if weight and float(weight) > 0 else ""
-
-        product = make_product(
-            "Варус",
-            item.get("name", ""),
-            price,
-            f"https://varus.ua/{item.get('urlKey', '')}",
-            weight_text,
-            old_price,
-            image=f"https://varus.ua/img/product/670/670/{item.get('sku', '')}" if item.get("sku") else "",
-        )
-        if product:
-            products.append(product)
+            product = make_product(
+                "Варус",
+                item.get("name", ""),
+                price,
+                f"https://varus.ua/{item.get('urlKey', '')}",
+                _format_weight(item.get("weight")),
+                old_price,
+                image=f"https://varus.ua/img/product/670/670/{item.get('sku', '')}" if item.get("sku") else "",
+            )
+            if product:
+                products.append(product)
     return products
 
 
@@ -1190,7 +1285,7 @@ def search_novus(query: str, limit: int, location: dict | None = None) -> list[P
             name,
             price_el.get("data-price-amount"),
             link_el.get("href", ""),
-            name,
+            "",
             old_el.get("data-price-amount") if old_el else None,
             image=image,
         )
@@ -1200,42 +1295,64 @@ def search_novus(query: str, limit: int, location: dict | None = None) -> list[P
 
 
 def search_thrash(query: str, limit: int, location: dict | None = None) -> list[Product]:
-    graphql = (
-        "{search(query:%s,pagingInfo:{limit:%d,offset:0})"
-        "{paging{count items{id slug title price oldPrice weight available imageUrl}}}}"
-        % (json.dumps(query, ensure_ascii=False), limit)
-    )
+    page_size = min(100, max(20, int(limit)))
     session = requests.Session()
     session.get("https://thrash.ua/", headers=HEADERS, timeout=TIMEOUT)
-    resp = session.post(
-        "https://thrash.ua/graphql",
-        json={"query": graphql},
-        headers={
-            **HEADERS,
-            "Content-Type": "application/json",
-            "Origin": "https://thrash.ua",
-            "Referer": "https://thrash.ua/",
-        },
-    )
-    search = (resp.json().get("data") or {}).get("search") or {}
-    items = (search.get("paging") or {}).get("items") or []
 
     products: list[Product] = []
-    for item in items:
-        if item.get("available") is False:
-            continue
-        product = make_product(
-            "Траш",
-            item.get("title", ""),
-            item.get("price"),
-            f"https://thrash.ua/{item.get('slug', '')}",
-            item.get("weight") or item.get("title", ""),
-            item.get("oldPrice"),
-            image=item.get("imageUrl") or "",
+    seen: set[object] = set()
+    offset = 0
+    total: Optional[int] = None
+    while len(products) < limit:
+        graphql = (
+            "{search(query:%s,pagingInfo:{limit:%d,offset:%d})"
+            "{paging{count items{id slug title price oldPrice weight available imageUrl}}}}"
+            % (json.dumps(query, ensure_ascii=False), page_size, offset)
         )
-        if product:
-            products.append(product)
-    return products
+        resp = session.post(
+            "https://thrash.ua/graphql",
+            json={"query": graphql},
+            headers={
+                **HEADERS,
+                "Content-Type": "application/json",
+                "Origin": "https://thrash.ua",
+                "Referer": "https://thrash.ua/",
+            },
+        )
+        search = (resp.json().get("data") or {}).get("search") or {}
+        paging = search.get("paging") or {}
+        items = paging.get("items") or []
+        if not items:
+            break
+        page_count = paging.get("count")
+        if isinstance(page_count, int) and page_count >= 0:
+            total = page_count
+        for item in items:
+            if item.get("available") is False:
+                continue
+            key = item.get("id") or (item.get("title"), item.get("price"), item.get("weight"))
+            if key in seen:
+                continue
+            seen.add(key)
+            product = make_product(
+                "Траш",
+                item.get("title", ""),
+                item.get("price"),
+                f"https://thrash.ua/{item.get('slug', '')}",
+                item.get("weight") or "",
+                item.get("oldPrice"),
+                image=item.get("imageUrl") or "",
+            )
+            if product:
+                products.append(product)
+                if len(products) >= limit:
+                    break
+        offset += len(items)
+        if total is not None and offset >= total:
+            break
+        if len(items) < page_size:
+            break
+    return products[:limit]
 
 
 def _velmart_meta(ids: list[Any]) -> dict[str, dict]:
@@ -1245,44 +1362,54 @@ def _velmart_meta(ids: list[Any]) -> dict[str, dict]:
         return {}
 
     def load() -> dict[str, dict]:
-        try:
-            resp = get(
-                "https://velmart.ua/wp-json/wp/v2/product",
-                params={
-                    "include": ",".join(clean_ids),
-                    "per_page": len(clean_ids),
-                    "_fields": "id,acf",
-                },
-                headers={"Accept": "application/json"},
-                timeout=8,
-            )
-            data = resp.json()
+        result: dict[str, dict] = {}
+        for chunk in _chunks(clean_ids, 100):
+            try:
+                resp = get(
+                    "https://velmart.ua/wp-json/wp/v2/product",
+                    params={
+                        "include": ",".join(chunk),
+                        "per_page": len(chunk),
+                        "_fields": "id,acf",
+                    },
+                    headers={"Accept": "application/json"},
+                    timeout=8,
+                )
+                data = resp.json()
+            except Exception:  # noqa: BLE001 — без зображення товар усе одно покажемо
+                continue
             if not isinstance(data, list):
-                return {}
-            return {
-                str(row.get("id")): row.get("acf") or {}
-                for row in data
-                if isinstance(row, dict)
-            }
-        except Exception:  # noqa: BLE001 — без зображення товар усе одно покажемо
-            return {}
+                continue
+            for row in data:
+                if isinstance(row, dict):
+                    result[str(row.get("id"))] = row.get("acf") or {}
+        return result
 
     return _cached(("velmart_meta", tuple(clean_ids)), load)
 
 
 def search_velmart(query: str, limit: int, location: dict | None = None) -> list[Product]:
-    resp = get(
-        "https://velmart.ua/wp-json/wc/store/products",
-        params={"search": query, "per_page": min(max(limit, 1), 100)},
-    )
-    raw_items = resp.json()
-    if not isinstance(raw_items, list):
-        return []
+    page_size = min(100, max(20, int(limit)))
+    raw_items: list[dict] = []
+    page = 1
+    while len(raw_items) < limit:
+        resp = get(
+            "https://velmart.ua/wp-json/wc/store/products",
+            params={"search": query, "per_page": page_size, "page": page},
+        )
+        data = resp.json()
+        if not isinstance(data, list) or not data:
+            break
+        raw_items.extend(item for item in data if isinstance(item, dict))
+        if len(data) < page_size:
+            break
+        page += 1
 
-    meta = _velmart_meta([item.get("id") for item in raw_items if isinstance(item, dict)])
+    raw_items = raw_items[:limit]
+    meta = _velmart_meta([item.get("id") for item in raw_items])
     products: list[Product] = []
     for item in raw_items:
-        if not isinstance(item, dict) or item.get("is_in_stock") is False:
+        if item.get("is_in_stock") is False:
             continue
         prices = item.get("prices") or {}
         if not prices.get("price"):
@@ -1306,7 +1433,7 @@ def search_velmart(query: str, limit: int, location: dict | None = None) -> list
         )
         if product:
             products.append(product)
-    return products
+    return products[:limit]
 
 
 StoreFunc = Callable[[str, int, dict | None], list[Product]]
@@ -1389,6 +1516,32 @@ def contains_query(name: str, query: str) -> bool:
     )
 
 
+# Очевидно не продуктові товари, які пошук магазину інколи домішує до їжі.
+# Якщо користувач сам шукає цю категорію — нічого не відкидаємо.
+NON_FOOD_MARKERS = (
+    "мило",
+    "шампунь",
+    "крем для",
+    "гель для",
+    "засіб для",
+    "пральний порошок",
+    "зубна паста",
+    "дезодорант",
+    "туалетний папір",
+    "серветки",
+    "пакети для",
+)
+
+
+def looks_non_food(name: str, query: str) -> bool:
+    lowered = str(name or "").lower()
+    query_lowered = str(query or "").lower()
+    for marker in NON_FOOD_MARKERS:
+        if marker in lowered and marker not in query_lowered:
+            return True
+    return False
+
+
 def find_products(
     query: str,
     store_keys: Optional[list[str]] = None,
@@ -1446,13 +1599,29 @@ def find_products(
             except Exception as exc:  # noqa: BLE001
                 errors.append((store_name, f"{type(exc).__name__}: {exc}"))
 
-    unique: list[Product] = []
-    seen: set[tuple[str, str, float]] = set()
+    # Деякі мережі (Траш) мають кілька карток-дублів на один товар із різними
+    # цінами. Схлопуємо однакові назва+вага в один товар і беремо найнижчу
+    # ціну, щоб у списку не було «однакових» позицій із різними цінами.
+    by_content: dict[tuple[str, str, str], Product] = {}
+    content_order: list[tuple[str, str, str]] = []
     for product in all_products:
-        key = (product.store, product.name.lower(), round(product.price, 2))
-        if key in seen:
-            continue
-        seen.add(key)
+        key = (product.store, product.name.lower(), product.weight.lower())
+        existing = by_content.get(key)
+        if existing is None:
+            by_content[key] = product
+            content_order.append(key)
+        elif product.price < existing.price:
+            by_content[key] = product
+
+    unique: list[Product] = []
+    seen_urls: set[tuple[str, str]] = set()
+    for key in content_order:
+        product = by_content[key]
+        if product.url:
+            url_key = (product.store, product.url)
+            if url_key in seen_urls:
+                continue
+            seen_urls.add(url_key)
         unique.append(product)
 
     if filter_mode == "all":
@@ -1460,19 +1629,14 @@ def find_products(
     elif filter_mode == "strict":
         filtered = [p for p in unique if is_relevant(p.name, query)]
     else:
-        strict_matches = [p for p in unique if is_relevant(p.name, query)]
-        stores_found = len({p.store for p in strict_matches})
-        if len(strict_matches) >= 5 and stores_found >= 3:
-            filtered = strict_matches
-        else:
-            extra = [
-                p
-                for p in unique
-                if p not in strict_matches and contains_query(p.name, query)
-            ]
-            filtered = strict_matches + extra
-            if not filtered:
-                filtered = unique
+        # «auto» довіряє пошуку магазину й не відкидає товари, де ключове
+        # слово стоїть не першим (рослинні напої, згущене молоко тощо).
+        # Прибираємо лише очевидно не продуктові позиції.
+        filtered = [
+            p for p in unique if not looks_non_food(p.name, query)
+        ]
+        if not filtered:
+            filtered = unique
 
     filtered.sort(
         key=lambda p: (

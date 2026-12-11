@@ -944,7 +944,7 @@ def register_handlers(
 
         try:
             found, _errors = await asyncio.wait_for(
-                asyncio.to_thread(find_products, text, list(STORES), 5, None),
+                asyncio.to_thread(find_products, text, list(STORES), 5),
                 timeout=7,
             )
         except Exception:

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import html as html_lib
 import json
 import os
@@ -40,6 +41,10 @@ from telegram_auth import validate_init_data
 HOST = "0.0.0.0"
 PORT = 8000
 PAGE_SIZE = 12
+# Скільки товарів максимум забирати з кожної мережі. Магазини віддають
+# результати сторінками; це верхня межа, щоб запит лишався швидким.
+DEFAULT_RESULT_LIMIT = 300
+
 
 # Популярні запити для підказок під рядком пошуку.
 POPULAR_QUERIES = [
@@ -712,7 +717,7 @@ def render_page(
     sale_filter: str = "all",
     sort_by: str = "unit",
     searched: bool = False,
-    limit: int = 20,
+    limit: int = DEFAULT_RESULT_LIMIT,
     active_tab: str = "search",
     category: str = "dairy",
     location: dict | None = None,
@@ -3353,14 +3358,37 @@ class Handler(BaseHTTPRequestHandler):
             return forwarded
         return self.client_address[0] if self.client_address else "unknown"
 
-    def _send_json(self, status: int, payload: dict) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    def _send_bytes(
+        self,
+        status: int,
+        body: bytes,
+        content_type: str = "application/json; charset=utf-8",
+    ) -> None:
+        """Надіслати тіло відповіді зі стисненням gzip, якщо його підтримує клієнт.
+
+        Сторінка результатів із сотнями карток легко сягає кількох мегабайтів,
+        тому для мобільних мереж стиснення критично важливе.
+        """
+        if len(body) >= 1024 and "gzip" in (
+            self.headers.get("Accept-Encoding") or ""
+        ).lower():
+            body = gzip.compress(body, compresslevel=6)
+            encoding = "gzip"
+        else:
+            encoding = ""
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if encoding:
+            self.send_header("Content-Encoding", encoding)
+            self.send_header("Vary", "Accept-Encoding")
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, body)
 
     def _read_json(self) -> tuple[dict | None, str | None]:
         """Прочитати JSON-тіло запиту. Повертає ``(payload, error)``."""
@@ -3726,10 +3754,10 @@ class Handler(BaseHTTPRequestHandler):
         sort_default = "discount" if active_tab == "sales" else "unit"
         sort_by = (params.get("sort") or [sort_default])[0]
         try:
-            limit = int((params.get("limit") or ["20"])[0])
+            limit = int((params.get("limit") or [str(DEFAULT_RESULT_LIMIT)])[0])
         except ValueError:
-            limit = 20
-        limit = max(5, min(limit, 50))
+            limit = DEFAULT_RESULT_LIMIT
+        limit = max(5, min(limit, DEFAULT_RESULT_LIMIT))
 
         raw_stores = params.get("stores")
         if raw_stores is None:
@@ -3788,11 +3816,12 @@ class Handler(BaseHTTPRequestHandler):
                     mark_favorite_products(products, identity["user_id"])
             response: dict[str, object] = {
                 "query": query,
-                "products": products,
                 "errors": errors,
                 "location": location,
             }
             if wants_html:
+                # Клієнт малює картки з готового HTML, тож не дублюємо ще й
+                # повний список товарів — це вдвічі менший розмір відповіді.
                 response.update(
                     render_results_fragment(
                         "search",
@@ -3805,13 +3834,10 @@ class Handler(BaseHTTPRequestHandler):
                         location,
                     )
                 )
+            else:
+                response["products"] = products
             payload = json.dumps(response, ensure_ascii=False).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(payload)
+            self._send_bytes(200, payload)
             return
 
         if parsed.path == "/api/sales":
@@ -3826,7 +3852,6 @@ class Handler(BaseHTTPRequestHandler):
                     mark_favorite_products(sale_products, identity["user_id"])
             response = {
                 "category": category,
-                "products": sale_products,
                 "errors": errors,
                 "location": location,
             }
@@ -3843,13 +3868,10 @@ class Handler(BaseHTTPRequestHandler):
                         location,
                     )
                 )
+            else:
+                response["products"] = sale_products
             payload = json.dumps(response, ensure_ascii=False).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(payload)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(payload)
+            self._send_bytes(200, payload)
             return
 
         searched = active_tab == "sales" or (active_tab == "search" and bool(query))
@@ -3883,12 +3905,7 @@ class Handler(BaseHTTPRequestHandler):
             feedback_prefill=feedback_prefill,
         )
         body = html.encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_bytes(200, body, "text/html; charset=utf-8")
 
     def log_message(self, fmt: str, *args) -> None:
         pass
