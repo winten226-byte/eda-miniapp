@@ -67,6 +67,12 @@ def _cached(key: tuple, producer: Callable[[], Any]) -> Any:
 ATB_MS_ID, ATB_MS_KEY = "11280", "8a3d26adf4277edad53bff5b966f445c"
 VARUS_MS_ID, VARUS_MS_KEY = "12138", "468671b168b5ec56b8c34d458bf03f1b"
 VARUS_SHOP_ID, VARUS_REGION_ID = 1, 1
+# Варус віддає понад 300 ID на широкі запити (сир, молоко), тож на повний
+# пошук забираємо всі доступні позиції. Це стеля безпеки, а не ціль: зазвичай
+# multisearch вичерпується раніше (сир ~1000, ковбаса ~330).
+VARUS_FULL_LIMIT = 1200
+# Менші запити (наприклад, інлайн-пошук на 5 товарів) не варто роздувати.
+VARUS_FULL_THRESHOLD = 100
 SILPO_BRANCH = "1edb6b53-596c-6d06-b5f0-b5ff7ea46636"
 SILPO_BRANCHES_URL = "https://sf-ecom-api.silpo.ua/v1/uk/branches"
 SILPO_IMG_BASE = "https://images.silpo.ua/v2/products/300x300/webp/"
@@ -1166,7 +1172,9 @@ def _search_atb_site(
     if limit <= 0:
         return []
     page_size = ATB_SEARCH_PAGE_SIZE
-    max_pages = max(1, math.ceil(limit / page_size))
+    # +3 сторінки запасу: сторінки бувають коротшими за 34, тож рівно
+    # limit/34 може не вистачити, щоб добрати limit товарів.
+    max_pages = max(1, math.ceil(limit / page_size) + 3)
     products: list[Product] = []
     seen_urls: set[str] = set()
 
@@ -1201,17 +1209,20 @@ def _search_atb_site(
                 except Exception:  # noqa: BLE001 — одну сторінку можна пропустити
                     results[p] = None
 
-        last_page = False
+        # Остання сторінка АТБ не завжди коротша за 34: буває 34, 31 і ще 5
+        # товарів на наступній. Тому кінець — це саме порожня сторінка, а не
+        # «менше за розмір». Зайвий порожній запит дешевший за втрачені товари.
+        reached_end = False
         for p in pages:
             result = results.get(p)
             if result is None:
                 continue
-            if collect(result) < page_size:
-                last_page = True
+            if collect(result) <= 0:
+                reached_end = True
                 break
             if len(products) >= limit:
                 break
-        if last_page or len(products) >= limit:
+        if reached_end or len(products) >= limit:
             break
         page = batch_end
     return products[:limit]
@@ -1317,49 +1328,75 @@ def _format_weight(value) -> str:
     return f"{amount:g} г"
 
 
+def _varus_fetch_ids_page(query: str, offset: int, page_size: int) -> list[str]:
+    resp = get(
+        "https://api.multisearch.io/",
+        params={
+            "id": VARUS_MS_ID,
+            "key": VARUS_MS_KEY,
+            "query": query,
+            "lang": "uk",
+            "categories": "0",
+            "limit": str(page_size),
+            "offset": str(offset),
+            "uid": str(uuid.uuid4()),
+        },
+        headers={
+            **HEADERS,
+            "Accept": "application/json",
+            "Origin": "https://varus.ua",
+            "Referer": "https://varus.ua/",
+        },
+    )
+    return list((resp.json().get("results") or {}).get("ids") or [])
+
+
 def _varus_search_ids(query: str, limit: int) -> list[str]:
     """ID товарів Варуса з посторінковим добором (API віддає до 50 за раз)."""
-    page_size = min(50, max(20, int(limit)))
+    page_size = 50
     ids: list[str] = []
     seen: set[str] = set()
-    offset = 0
-    while len(ids) < limit:
-        resp = get(
-            "https://api.multisearch.io/",
-            params={
-                "id": VARUS_MS_ID,
-                "key": VARUS_MS_KEY,
-                "query": query,
-                "lang": "uk",
-                "categories": "0",
-                "limit": str(page_size),
-                "offset": str(offset),
-                "uid": str(uuid.uuid4()),
-            },
-            headers={
-                **HEADERS,
-                "Accept": "application/json",
-                "Origin": "https://varus.ua",
-                "Referer": "https://varus.ua/",
-            },
-        )
-        page = list((resp.json().get("results") or {}).get("ids") or [])
-        if not page:
+    max_pages = max(1, math.ceil(limit / page_size))
+    # Сторінки незалежні за offset, тож тягнемо їх пачками паралельно, а
+    # обробляємо строго по порядку — щоб зберегти релевантність видачі.
+    batch_size = 16
+    page_index = 0
+    while page_index < max_pages:
+        count = min(batch_size, max_pages - page_index)
+        offsets = [(page_index + i) * page_size for i in range(count)]
+        with ThreadPoolExecutor(max_workers=count) as executor:
+            pages = list(
+                executor.map(
+                    lambda off: _varus_fetch_ids_page(query, off, page_size),
+                    offsets,
+                )
+            )
+        stop = False
+        for page in pages:
+            if not page:
+                stop = True
+                break
+            added = 0
+            for raw_id in page:
+                product_id = str(raw_id).split("_")[0]
+                if product_id.isdigit() and product_id not in seen:
+                    seen.add(product_id)
+                    ids.append(product_id)
+                    added += 1
+                    if len(ids) >= limit:
+                        stop = True
+                        break
+            if stop:
+                break
+            if len(page) < page_size:
+                stop = True
+                break
+            if added == 0:
+                stop = True
+                break
+        if stop:
             break
-        added = 0
-        for raw_id in page:
-            product_id = str(raw_id).split("_")[0]
-            if product_id.isdigit() and product_id not in seen:
-                seen.add(product_id)
-                ids.append(product_id)
-                added += 1
-                if len(ids) >= limit:
-                    break
-        offset += len(page)
-        if added == 0:
-            break
-        if len(page) < page_size:
-            break
+        page_index += count
     return ids[:limit]
 
 
@@ -1399,10 +1436,10 @@ def search_varus(query: str, limit: int, location: dict | None = None) -> list[P
     if not ids:
         return []
 
-    # GraphQL приймає кілька товарів в одному запиті; вантажимо частинами
-    # паралельно, щоб не робити десятки послідовних запитів.
-    chunks = _chunks(ids, 50)
-    workers = max(1, min(4, len(chunks)))
+    # GraphQL приймає багато товарів в одному запиті; 100 на запит швидше за 50
+    # (менше round-trip'ів), а частини вантажимо паралельно.
+    chunks = _chunks(ids, 100)
+    workers = max(1, min(8, len(chunks)))
     with ThreadPoolExecutor(max_workers=workers) as executor:
         groups = list(executor.map(lambda chunk: _varus_fetch_chunk(chunk, shop_id), chunks))
 
@@ -1676,49 +1713,96 @@ def _velmart_meta(ids: list[Any]) -> dict[str, dict]:
     if not clean_ids:
         return {}
 
+    def fetch_chunk(chunk: list[str]) -> list[dict]:
+        try:
+            resp = get(
+                "https://velmart.ua/wp-json/wp/v2/product",
+                params={
+                    "include": ",".join(chunk),
+                    "per_page": len(chunk),
+                    "_fields": "id,acf",
+                },
+                headers={"Accept": "application/json"},
+                timeout=8,
+            )
+            data = resp.json()
+        except Exception:  # noqa: BLE001 — без зображення товар усе одно покажемо
+            return []
+        return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
     def load() -> dict[str, dict]:
         result: dict[str, dict] = {}
-        for chunk in _chunks(clean_ids, 100):
-            try:
-                resp = get(
-                    "https://velmart.ua/wp-json/wp/v2/product",
-                    params={
-                        "include": ",".join(chunk),
-                        "per_page": len(chunk),
-                        "_fields": "id,acf",
-                    },
-                    headers={"Accept": "application/json"},
-                    timeout=8,
-                )
-                data = resp.json()
-            except Exception:  # noqa: BLE001 — без зображення товар усе одно покажемо
-                continue
-            if not isinstance(data, list):
-                continue
-            for row in data:
-                if isinstance(row, dict):
+        chunks = list(_chunks(clean_ids, 100))
+        with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as executor:
+            for rows in executor.map(fetch_chunk, chunks):
+                for row in rows:
                     result[str(row.get("id"))] = row.get("acf") or {}
         return result
 
     return _cached(("velmart_meta", tuple(clean_ids)), load)
 
 
+VELMART_API_URL = "https://velmart.ua/wp-json/wc/store/products"
+VELMART_PAGE_SIZE = 100  # максимум WooCommerce Store API
+
+
+def _velmart_fetch_page(query: str, page: int, page_size: int):
+    return get(
+        VELMART_API_URL,
+        params={"search": query, "per_page": page_size, "page": page},
+    )
+
+
 def search_velmart(query: str, limit: int, location: dict | None = None) -> list[Product]:
-    page_size = min(100, max(20, int(limit)))
-    raw_items: list[dict] = []
-    page = 1
-    while len(raw_items) < limit:
-        resp = get(
-            "https://velmart.ua/wp-json/wc/store/products",
-            params={"search": query, "per_page": page_size, "page": page},
-        )
-        data = resp.json()
-        if not isinstance(data, list) or not data:
-            break
-        raw_items.extend(item for item in data if isinstance(item, dict))
-        if len(data) < page_size:
-            break
-        page += 1
+    if limit <= 0:
+        return []
+    page_size = min(VELMART_PAGE_SIZE, max(20, int(limit)))
+    first = _velmart_fetch_page(query, 1, page_size)
+    first_data = first.json()
+    raw_items = (
+        [item for item in first_data if isinstance(item, dict)]
+        if isinstance(first_data, list)
+        else []
+    )
+
+    # X-WP-Total — точна кількість товарів за запитом, тож не залежимо від
+    # того, чи сторінка вийшла коротшою за per_page.
+    total: Optional[int] = None
+    try:
+        total_header = first.headers.get("X-WP-Total")
+        if total_header is not None:
+            total = int(total_header)
+    except (TypeError, ValueError):
+        total = None
+
+    if total is not None:
+        pages_needed = max(1, math.ceil(min(total, limit) / page_size))
+    else:
+        pages_needed = max(1, math.ceil(limit / page_size))
+    pages = list(range(2, pages_needed + 1))
+    if pages:
+        responses: dict[int, Any] = {}
+        with ThreadPoolExecutor(max_workers=min(3, len(pages))) as executor:
+            futures = {
+                executor.submit(_velmart_fetch_page, query, page, page_size): page
+                for page in pages
+            }
+            for future in as_completed(futures):
+                page = futures[future]
+                try:
+                    responses[page] = future.result()
+                except Exception:  # noqa: BLE001 — пропускаємо лише цю сторінку
+                    responses[page] = None
+        for page in pages:
+            resp = responses.get(page)
+            if resp is None:
+                continue
+            data = resp.json()
+            if not isinstance(data, list) or not data:
+                break
+            raw_items.extend(item for item in data if isinstance(item, dict))
+            if len(raw_items) >= limit:
+                break
 
     raw_items = raw_items[:limit]
     meta = _velmart_meta([item.get("id") for item in raw_items])
@@ -1890,15 +1974,35 @@ def find_products(
     def load_store(key: str) -> list[Product]:
         if key == "silpo":
             def load_silpo() -> list[Product]:
-                result: list[Product] = []
-                for branch_id in branch_ids or [None]:
-                    result.extend(search_silpo(query, limit, branch_id, loc))
-                return result
+                # Найближчі 3 відділення вантажимо паралельно, а не по черзі.
+                ids = branch_ids or [None]
+                if len(ids) == 1:
+                    return search_silpo(query, limit, ids[0], loc)
+                results: list[list[Product]] = []
+                with ThreadPoolExecutor(max_workers=min(3, len(ids))) as executor:
+                    futures = [
+                        executor.submit(search_silpo, query, limit, branch_id, loc)
+                        for branch_id in ids
+                    ]
+                    for future in futures:
+                        try:
+                            results.append(future.result())
+                        except Exception:  # noqa: BLE001 — решта відділень має працювати
+                            continue
+                combined: list[Product] = []
+                for part in results:
+                    combined.extend(part)
+                return combined
 
             return _cached(("store", key, query, limit, location_key), load_silpo)
+        # Варус має більше товарів, ніж типовий ліміт на магазин, тож на
+        # повний пошук добираємо всі доступні ID, а не обрізаємо на 300.
+        store_limit = limit
+        if key == "varus" and limit >= VARUS_FULL_THRESHOLD:
+            store_limit = max(limit, VARUS_FULL_LIMIT)
         return _cached(
-            ("store", key, query, limit, location_key),
-            lambda: STORES[key][1](query, limit, loc),
+            ("store", key, query, store_limit, location_key),
+            lambda: STORES[key][1](query, store_limit, loc),
         )
 
     with ThreadPoolExecutor(max_workers=max(1, len(store_keys))) as executor:

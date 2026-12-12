@@ -3911,6 +3911,19 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def _prewarm_location() -> None:
+    """Заздалегідь наповнює кеш відділень, щоб перший пошук був швидким.
+
+    Холодне визначення локації тягне списки магазинів АТБ, Варусу, Новусу й
+    Сільпо — разом це близько 10 секунд. Краще зробити це у фоні при старті,
+    ніж змушувати першого користувача чекати.
+    """
+    try:
+        resolve_location(None, None, "")
+    except Exception as exc:  # noqa: BLE001 — прогрів не має ламати запуск сервера
+        print(f"[prewarm] Не вдалося прогріти геолокацію: {exc}", flush=True)
+
+
 def main() -> None:
     if sys.platform == "win32":
         for stream in (sys.stdout, sys.stderr):
@@ -3932,6 +3945,7 @@ def main() -> None:
     server = ThreadingHTTPServer((args.host, port), Handler)
     url = f"http://localhost:{port}"
     print(f"Сервер запущено: {url}", flush=True)
+    threading.Thread(target=_prewarm_location, name="prewarm-location", daemon=True).start()
     ip = local_ip()
     if ip and not on_render:
         print(f"Локальна IP-адреса: http://{ip}:{port}", flush=True)
