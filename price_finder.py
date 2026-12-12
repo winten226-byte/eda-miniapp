@@ -13,8 +13,8 @@ import sys
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import asdict, dataclass
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
+from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
@@ -26,8 +26,18 @@ except Exception:  # pragma: no cover
 import requests
 from bs4 import BeautifulSoup
 
-TIMEOUT = 15
-CACHE_TTL = 300  # 5 хвилин: повторні запити не звертаються до сайтів магазинів
+from query_normalize import normalize_query, search_variants
+from search_cache import get_search_cache
+
+# Мережеві запити мають жорсткі таймаути: (connect, read). Без цього один
+# повільний магазин міг тримати відповідь десятки секунд.
+TIMEOUT = (4, 10)
+# Один спільний семафор обмежує кількість одночасних HTTP-запитів до сайтів.
+# Вкладені пули потоків більше не розганяють навантаження безконтрольно.
+_HTTP_SEMAPHORE = threading.BoundedSemaphore(10)
+# Скільки максимум чекаємо на весь пошук за всіма мережами.
+SEARCH_BUDGET = 15.0
+MAX_STORE_WORKERS = 6
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -38,7 +48,7 @@ HEADERS = {
 }
 
 _LOCAL = threading.local()
-_CACHE: dict[tuple, tuple[float, Any]] = {}
+_CACHE: dict[tuple, tuple[str, Any]] = {}
 _CACHE_LOCK = threading.Lock()
 
 
@@ -52,15 +62,27 @@ def _session() -> requests.Session:
     return session
 
 
+def _kyiv_day() -> str:
+    """Поточна доба за Києвом — межа життя всіх кешів."""
+    now = datetime.now(timezone.utc)
+    if ZoneInfo is not None:
+        try:
+            return now.astimezone(ZoneInfo("Europe/Kyiv")).date().isoformat()
+        except Exception:  # pragma: no cover — Windows без tzdata
+            pass
+    return now.date().isoformat()
+
+
 def _cached(key: tuple, producer: Callable[[], Any]) -> Any:
-    now = time.time()
+    """Кеш метаданих (відділення, міста, ціни) до київської півночі."""
+    day = _kyiv_day()
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
-        if hit and now - hit[0] < CACHE_TTL:
+        if hit and hit[0] == day:
             return hit[1]
     value = producer()
     with _CACHE_LOCK:
-        _CACHE[key] = (now, value)
+        _CACHE[key] = (day, value)
     return value
 
 
@@ -70,7 +92,7 @@ VARUS_SHOP_ID, VARUS_REGION_ID = 1, 1
 # Варус віддає понад 300 ID на широкі запити (сир, молоко), тож на повний
 # пошук забираємо всі доступні позиції. Це стеля безпеки, а не ціль: зазвичай
 # multisearch вичерпується раніше (сир ~1000, ковбаса ~330).
-VARUS_FULL_LIMIT = 1200
+VARUS_FULL_LIMIT = 600
 # Менші запити (наприклад, інлайн-пошук на 5 товарів) не варто роздувати.
 VARUS_FULL_THRESHOLD = 100
 SILPO_BRANCH = "1edb6b53-596c-6d06-b5f0-b5ff7ea46636"
@@ -89,8 +111,8 @@ ATB_HOME_URL = "https://www.atbmarket.com/"
 # JSON-LD сторінки товару. Тому не треба добивати ціну окремими запитами.
 ATB_SEARCH_URL = "https://www.atbmarket.com/sch"
 ATB_SEARCH_PAGE_SIZE = 34
-ATB_SEARCH_WORKERS = 3
-ATB_SEARCH_BATCH = 3
+ATB_SEARCH_WORKERS = 2
+ATB_SEARCH_BATCH = 2
 
 # --- Точні ціни АТБ зі сторінок товарів (первинне джерело для АТБ) ---
 # Сторінка товару віддає реальну ціну полиці у JSON-LD (лежить у перших ~7 КБ).
@@ -110,7 +132,7 @@ ATB_SITE_CONNECT_TIMEOUT = 5.0
 ATB_SITE_READ_TIMEOUT = 8.0
 ATB_SITE_MAX_BYTES = 200_000  # JSON-LD ціна приходить у перших ~7 КБ
 ATB_SITE_BLOCK_SECONDS = 600  # 10 хвилин «тиші» після збою
-ATB_SITE_WORKERS = 3
+ATB_SITE_WORKERS = 2
 ATB_SITE_FALLBACK_NOTE = (
     "Ціна із застосунку АТБ — на полиці може бути вищою (до +10%)"
 )
@@ -172,7 +194,8 @@ def _request(method: str, url: str, **kwargs) -> requests.Response:
     last_error: Optional[Exception] = None
     for attempt in range(2):
         try:
-            resp = _session().request(method, url, **kwargs)
+            with _HTTP_SEMAPHORE:
+                resp = _session().request(method, url, **kwargs)
             resp.raise_for_status()
             return resp
         except requests.RequestException as exc:
@@ -204,7 +227,7 @@ def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 def get_silpo_branches() -> list[dict]:
-    """Список відділень Сільпо з координатами (кешується на CACHE_TTL)."""
+    """Список відділень Сільпо з координатами (кеш до київської півночі)."""
 
     def load() -> list[dict]:
         resp = get(
@@ -521,7 +544,7 @@ def get_novus_shops(lat: float | None = None, lon: float | None = None) -> list[
             if kyiv_only
             else get_novus_cities()
         )
-        with ThreadPoolExecutor(max_workers=6) as executor:
+        with ThreadPoolExecutor(max_workers=4) as executor:
             groups = list(executor.map(fetch, cities))
         shops: list[dict] = []
         seen: set[str] = set()
@@ -1359,7 +1382,7 @@ def _varus_search_ids(query: str, limit: int) -> list[str]:
     max_pages = max(1, math.ceil(limit / page_size))
     # Сторінки незалежні за offset, тож тягнемо їх пачками паралельно, а
     # обробляємо строго по порядку — щоб зберегти релевантність видачі.
-    batch_size = 16
+    batch_size = 8
     page_index = 0
     while page_index < max_pages:
         count = min(batch_size, max_pages - page_index)
@@ -1439,7 +1462,7 @@ def search_varus(query: str, limit: int, location: dict | None = None) -> list[P
     # GraphQL приймає багато товарів в одному запиті; 100 на запит швидше за 50
     # (менше round-trip'ів), а частини вантажимо паралельно.
     chunks = _chunks(ids, 100)
-    workers = max(1, min(8, len(chunks)))
+    workers = max(1, min(4, len(chunks)))
     with ThreadPoolExecutor(max_workers=workers) as executor:
         groups = list(executor.map(lambda chunk: _varus_fetch_chunk(chunk, shop_id), chunks))
 
@@ -1477,7 +1500,7 @@ NOVUS_SEARCH_URL = "https://novus.ua/catalogsearch/result/"
 NOVUS_GRAPHQL_URL = "https://novus.ua/graphql"
 # Сайт віддає максимум 48 товарів на сторінку; більше значення скидає до 12.
 NOVUS_PAGE_SIZE = 48
-NOVUS_FETCH_WORKERS = 4
+NOVUS_FETCH_WORKERS = 3
 
 
 def _novus_gql_total(query: str) -> Optional[int]:
@@ -1733,7 +1756,7 @@ def _velmart_meta(ids: list[Any]) -> dict[str, dict]:
     def load() -> dict[str, dict]:
         result: dict[str, dict] = {}
         chunks = list(_chunks(clean_ids, 100))
-        with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as executor:
+        with ThreadPoolExecutor(max_workers=min(2, len(chunks))) as executor:
             for rows in executor.map(fetch_chunk, chunks):
                 for row in rows:
                     result[str(row.get("id"))] = row.get("acf") or {}
@@ -1782,7 +1805,7 @@ def search_velmart(query: str, limit: int, location: dict | None = None) -> list
     pages = list(range(2, pages_needed + 1))
     if pages:
         responses: dict[int, Any] = {}
-        with ThreadPoolExecutor(max_workers=min(3, len(pages))) as executor:
+        with ThreadPoolExecutor(max_workers=min(2, len(pages))) as executor:
             futures = {
                 executor.submit(_velmart_fetch_page, query, page, page_size): page
                 for page in pages
@@ -1941,15 +1964,106 @@ def looks_non_food(name: str, query: str) -> bool:
     return False
 
 
-def find_products(
+_PRODUCT_FIELDS = tuple(field.name for field in fields(Product))
+
+
+def _location_cache_key(location: dict | None) -> str:
+    """Стабільний рядок локації для ключа кешу (без координат)."""
+    loc = location or {}
+    branch_ids = [
+        str(item["branch_id"])
+        for item in (loc.get("branches") or [])
+        if isinstance(item, dict) and item.get("branch_id")
+    ]
+    if not branch_ids:
+        branch_info = loc.get("branch") or {}
+        if branch_info.get("branch_id"):
+            branch_ids = [str(branch_info["branch_id"])]
+    return "|".join(
+        (
+            ",".join(branch_ids),
+            str(((loc.get("atb") or {}).get("id")) or ""),
+            str(((loc.get("varus") or {}).get("id")) or ""),
+            str(((loc.get("novus") or {}).get("id")) or ""),
+        )
+    )
+
+
+def _search_cache_key(
+    query: str,
+    store_keys: list[str],
+    limit: int,
+    filter_mode: str,
+    location: dict | None,
+) -> str:
+    stores = ",".join(sorted(store_keys))
+    # limit і режим фільтрації згортаємо в «магазини», щоб маленький
+    # інлайн-пошук не витісняв повний результат на 300 товарів.
+    scope = f"{stores}|limit={int(limit)}|filter={filter_mode}"
+    return f"v1|{query}|{_location_cache_key(location)}|{scope}"
+
+
+def search_cache_fresh(
     query: str,
     store_keys: Optional[list[str]] = None,
-    limit: int = 20,
+    limit: int = 300,
     *,
     filter_mode: str = "auto",
     location: dict | None = None,
+) -> bool:
+    """Чи має цей запит свіжий результат у денному кеші (без пошуку)."""
+    normalized = normalize_query(query) or str(query or "").strip()
+    if not normalized:
+        return False
+    keys = sorted(set(store_keys or STORES))
+    key = _search_cache_key(
+        normalized, keys, max(1, int(limit)), filter_mode, location
+    )
+    try:
+        return get_search_cache().is_fresh(key)
+    except Exception:  # noqa: BLE001 — прогрів не має ламатися
+        return False
+
+
+def _product_from_dict(data: dict) -> Product | None:
+    payload = {name: data.get(name) for name in _PRODUCT_FIELDS if name in data}
+    try:
+        return Product(**payload)
+    except (TypeError, ValueError):
+        return None
+
+
+def _serialize_search(
+    products: list[Product], errors: list[tuple[str, str]]
+) -> dict:
+    return {
+        "products": [product.to_dict() for product in products],
+        "errors": [[str(store), str(message)] for store, message in errors],
+    }
+
+
+def _deserialize_search(payload: dict) -> tuple[list[Product], list[tuple[str, str]]]:
+    products: list[Product] = []
+    errors: list[tuple[str, str]] = []
+    for item in payload.get("products") or []:
+        if isinstance(item, dict):
+            product = _product_from_dict(item)
+            if product is not None:
+                products.append(product)
+    for item in payload.get("errors") or []:
+        if isinstance(item, (list, tuple)) and len(item) >= 2:
+            errors.append((str(item[0]), str(item[1])))
+    return products, errors
+
+
+def _find_products_uncached(
+    query: str,
+    store_keys: list[str],
+    limit: int,
+    filter_mode: str,
+    location: dict | None,
 ) -> tuple[list[Product], list[tuple[str, str]]]:
-    store_keys = list(store_keys or STORES)
+    """Повний пошук по мережах без кешу (викликається лише на MISS)."""
     all_products: list[Product] = []
     errors: list[tuple[str, str]] = []
     loc = location or {}
@@ -1963,60 +2077,85 @@ def find_products(
         if branch_info.get("branch_id"):
             branch_ids = [branch_info["branch_id"]]
 
-    # Ключ кешу враховує обраний магазин кожної мережі.
-    location_key = (
-        tuple(branch_ids),
-        str(((loc.get("atb") or {}).get("id")) or ""),
-        str(((loc.get("varus") or {}).get("id")) or ""),
-        str(((loc.get("novus") or {}).get("id")) or ""),
-    )
-
     def load_store(key: str) -> list[Product]:
-        if key == "silpo":
-            def load_silpo() -> list[Product]:
-                # Найближчі 3 відділення вантажимо паралельно, а не по черзі.
+        store_name = STORES[key][0]
+        started = time.monotonic()
+        try:
+            if key == "silpo":
                 ids = branch_ids or [None]
                 if len(ids) == 1:
-                    return search_silpo(query, limit, ids[0], loc)
-                results: list[list[Product]] = []
-                with ThreadPoolExecutor(max_workers=min(3, len(ids))) as executor:
-                    futures = [
-                        executor.submit(search_silpo, query, limit, branch_id, loc)
-                        for branch_id in ids
-                    ]
-                    for future in futures:
-                        try:
-                            results.append(future.result())
-                        except Exception:  # noqa: BLE001 — решта відділень має працювати
-                            continue
-                combined: list[Product] = []
-                for part in results:
-                    combined.extend(part)
-                return combined
-
-            return _cached(("store", key, query, limit, location_key), load_silpo)
-        # Варус має більше товарів, ніж типовий ліміт на магазин, тож на
-        # повний пошук добираємо всі доступні ID, а не обрізаємо на 300.
-        store_limit = limit
-        if key == "varus" and limit >= VARUS_FULL_THRESHOLD:
-            store_limit = max(limit, VARUS_FULL_LIMIT)
-        return _cached(
-            ("store", key, query, store_limit, location_key),
-            lambda: STORES[key][1](query, store_limit, loc),
+                    products = search_silpo(query, limit, ids[0], loc)
+                else:
+                    parts: list[list[Product]] = []
+                    with ThreadPoolExecutor(max_workers=min(2, len(ids))) as executor:
+                        futures = [
+                            executor.submit(search_silpo, query, limit, branch_id, loc)
+                            for branch_id in ids
+                        ]
+                        for future in futures:
+                            try:
+                                parts.append(future.result())
+                            except Exception:  # noqa: BLE001 — решта відділень має працювати
+                                continue
+                    products = [product for part in parts for product in part]
+            else:
+                # Варус має більше товарів, ніж типовий ліміт на магазин, тож
+                # на повний пошук добираємо всі доступні ID до безпечної стелі.
+                store_limit = limit
+                if key == "varus" and limit >= VARUS_FULL_THRESHOLD:
+                    store_limit = max(limit, VARUS_FULL_LIMIT)
+                products = STORES[key][1](query, store_limit, loc)
+        except Exception as exc:
+            elapsed = time.monotonic() - started
+            print(
+                f"[search] {store_name} {query!r}: помилка за {elapsed:.1f}s — "
+                f"{type(exc).__name__}: {exc}",
+                flush=True,
+            )
+            raise
+        elapsed = time.monotonic() - started
+        print(
+            f"[search] {store_name} {query!r}: {len(products)} за {elapsed:.1f}s",
+            flush=True,
         )
+        return products
 
-    with ThreadPoolExecutor(max_workers=max(1, len(store_keys))) as executor:
-        futures = {
-            executor.submit(load_store, key): key
-            for key in store_keys
-        }
-        for future in as_completed(futures):
-            key = futures[future]
-            store_name = STORES[key][0]
-            try:
-                all_products.extend(future.result())
-            except Exception as exc:  # noqa: BLE001
-                errors.append((store_name, f"{type(exc).__name__}: {exc}"))
+    executor = ThreadPoolExecutor(
+        max_workers=max(1, min(MAX_STORE_WORKERS, len(store_keys)))
+    )
+    futures = {executor.submit(load_store, key): key for key in store_keys}
+    pending = set(futures)
+    deadline = time.monotonic() + SEARCH_BUDGET
+    try:
+        while pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            done, pending = wait(
+                pending, timeout=remaining, return_when=FIRST_COMPLETED
+            )
+            if not done:
+                break
+            for future in done:
+                key = futures[future]
+                try:
+                    all_products.extend(future.result())
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(
+                        (STORES[key][0], f"{type(exc).__name__}: {exc}")
+                    )
+        if pending:
+            for future in pending:
+                key = futures[future]
+                errors.append(
+                    (
+                        STORES[key][0],
+                        f"перевищено час пошуку ({SEARCH_BUDGET:.0f} с)",
+                    )
+                )
+                future.cancel()
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
     # Деякі мережі (Траш) мають кілька карток-дублів на один товар із різними
     # цінами. Схлопуємо однакові назва+вага в один товар і беремо найнижчу
@@ -2065,6 +2204,47 @@ def find_products(
         )
     )
     return filtered, errors
+
+
+def find_products(
+    query: str,
+    store_keys: Optional[list[str]] = None,
+    limit: int = 20,
+    *,
+    filter_mode: str = "auto",
+    location: dict | None = None,
+) -> tuple[list[Product], list[tuple[str, str]]]:
+    store_keys = sorted(set(store_keys or STORES))
+    safe_limit = max(1, int(limit))
+    original = str(query or "").strip()
+    normalized = normalize_query(original) or original
+
+    def produce() -> dict:
+        started = time.monotonic()
+        products, errors = _find_products_uncached(
+            normalized, store_keys, safe_limit, filter_mode, location
+        )
+        # Російський/невдалий варіант іноді не знаходиться в каталозі мережі.
+        # Тоді пробуємо очищений оригінал, але лише поки не вичерпано бюджет.
+        if not products and time.monotonic() - started < SEARCH_BUDGET * 0.6:
+            for variant in search_variants(original)[1:]:
+                if not variant or variant == normalized:
+                    continue
+                extra, extra_errors = _find_products_uncached(
+                    variant, store_keys, safe_limit, filter_mode, location
+                )
+                errors.extend(item for item in extra_errors if item not in errors)
+                if extra:
+                    products = extra
+                    break
+        return _serialize_search(products, errors)
+
+    key = _search_cache_key(
+        normalized, store_keys, safe_limit, filter_mode, location
+    )
+    payload = get_search_cache().get_or_compute(key, produce, label=normalized)
+    return _deserialize_search(payload)
+
 
 
 SALE_CATEGORIES: dict[str, tuple[str, str]] = {

@@ -86,6 +86,17 @@ class StatsStore:
                 print(f"[db] Сховище недоступне: {exc}", flush=True)
                 return None
 
+    def get_db(self) -> Database | None:
+        """Публічний доступ до сховища для інших модулів (кеш пошуку)."""
+        return self._get_db()
+
+    def _disable_db(self, exc: Exception) -> None:
+        """Тимчасово відключити БД після помилки, щоб не гальмувати запити."""
+        print(f"[db] Відключаю сховище після помилки: {exc}", flush=True)
+        with self._lock:
+            self._db = None
+            self._failed_at = time.time()
+
     @staticmethod
     def _user_fields(user: SimpleNamespace | None) -> dict:
         if user is None:
@@ -267,3 +278,54 @@ class StatsStore:
         except Exception as exc:  # noqa: BLE001
             self._disable_db(exc)
             return {"user_id": str(user_id or ""), "language": kwargs.get("language", "uk"), "preferred_stores": kwargs.get("preferred_stores", []), "preferred_category": kwargs.get("preferred_category", "dairy"), "alerts_enabled": True}
+
+    def get_search_cache(self, cache_key: str) -> dict | None:
+        db = self._get_db()
+        if db is None:
+            return None
+        try:
+            return db.get_search_cache(cache_key)
+        except Exception as exc:  # noqa: BLE001
+            self._disable_db(exc)
+            return None
+
+    def set_search_cache(
+        self, cache_key: str, kyiv_date: str, payload: str
+    ) -> None:
+        db = self._get_db()
+        if db is None:
+            return
+        try:
+            db.set_search_cache(cache_key, kyiv_date, payload)
+        except Exception as exc:  # noqa: BLE001
+            self._disable_db(exc)
+
+    def delete_search_cache_before(self, kyiv_date: str) -> int:
+        db = self._get_db()
+        if db is None:
+            return 0
+        try:
+            return db.delete_search_cache_before(kyiv_date)
+        except Exception as exc:  # noqa: BLE001
+            self._disable_db(exc)
+            return 0
+
+    def record_search_query(self, query: str) -> None:
+        db = self._get_db()
+        if db is None:
+            return
+        try:
+            db.record_search_query(query)
+        except Exception as exc:  # noqa: BLE001
+            self._disable_db(exc)
+
+    def top_search_queries(self, limit: int = 10) -> list[dict]:
+        db = self._get_db()
+        if db is None:
+            return []
+        try:
+            return db.top_search_queries(limit)
+        except Exception as exc:  # noqa: BLE001
+            self._disable_db(exc)
+            return []
+

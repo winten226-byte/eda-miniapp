@@ -12,6 +12,7 @@ import gzip
 import html as html_lib
 import json
 import os
+import random
 import socket
 import sys
 import threading
@@ -29,9 +30,12 @@ from price_finder import (
     SALE_CATEGORIES,
     STORES,
     find_products,
+    normalize_query,
     resolve_location,
+    search_cache_fresh,
     search_sales,
 )
+from search_cache import configure_db as configure_search_cache_db
 from price_history import PriceHistory, build_insight, product_key
 from favorites import ALERT_MODES, FAVORITE_LIMIT, FavoriteStore
 from product_details import get_product_details
@@ -40,7 +44,9 @@ from telegram_auth import validate_init_data
 
 HOST = "0.0.0.0"
 PORT = 8000
-PAGE_SIZE = 12
+# Скільки карток малюємо в початковому HTML і додаємо за одним «Показати ще».
+INITIAL_RESULT_CARDS = 36
+PAGE_SIZE = 24
 # Скільки товарів максимум забирати з кожної мережі. Магазини віддають
 # результати сторінками; це верхня межа, щоб запит лишався швидким.
 DEFAULT_RESULT_LIMIT = 300
@@ -57,6 +63,18 @@ POPULAR_QUERIES = [
     "картопля",
     "помідори",
 ]
+
+# Базовий набір для тихого прогріву кешу на старті (разом із топом із БД).
+WARMUP_QUERIES = (
+    "молоко",
+    "сир",
+    "ковбаса",
+    "хліб",
+    "м'ясо",
+    "яйця",
+    "масло",
+    "картопля",
+)
 
 STORE_LABELS = {key: value[0] for key, value in STORES.items()}
 
@@ -86,6 +104,9 @@ _feedback_hits: dict[str, list[float]] = defaultdict(list)
 # Спільне сховище користувачів, подій і відгуків. Підключення ліниве:
 # якщо база тимчасово недоступна, пошук цін продовжує працювати.
 STORE = StatsStore(admin_ids=parse_admin_ids())
+# Спільний кеш пошуку пише в ту саму БД, що й статистика (або працює лише
+# в пам'яті, якщо БД тимчасово недоступна).
+configure_search_cache_db(STORE.get_db)
 
 # Історія цін: підключення так само ліниве, щоб пошук не залежав від БД.
 HISTORY = PriceHistory()
@@ -644,13 +665,14 @@ def render_empty_state(active_tab: str, query: str = "") -> str:
     )
 
 
-def render_more_button(shown_count: int) -> str:
-    """Кнопка «Показати ще», якщо результатів більше за один екран."""
-    if shown_count <= PAGE_SIZE:
+def render_more_button(total_count: int, loaded_count: int) -> str:
+    """Кнопка «Показати ще», якщо результатів більше за вже показані."""
+    remaining = max(0, int(total_count) - int(loaded_count))
+    if remaining <= 0:
         return ""
     return (
-        f"<button class='more' id='more' type='button'>Показати ще "
-        f"({shown_count - PAGE_SIZE})</button>"
+        f"<button class='more' id='more' type='button' "
+        f"data-offset='{int(loaded_count)}'>Показати ще ({remaining})</button>"
     )
 
 
@@ -692,20 +714,36 @@ def render_results_fragment(
     sale_filter: str = "all",
     sort_by: str = "unit",
     location: dict | None = None,
+    *,
+    offset: int = 0,
+    append: bool = False,
 ) -> dict:
-    """HTML-фрагмент результатів для живого пошуку."""
+    """HTML-фрагмент результатів для живого пошуку.
+
+    Перша відповідь містить лише ``INITIAL_RESULT_CARDS`` карток, а решту
+    клієнт довантажує порціями по ``PAGE_SIZE`` через ``offset``/``append``.
+    Так у DOM не з'являються тисячі карток одразу.
+    """
     shown = filter_and_sort_products(products, sale_filter, sort_by)
-    cards = "\n".join(render_card(p) for p in shown)
-    if not shown:
+    total = len(shown)
+    start = max(0, int(offset)) if append else 0
+    step = PAGE_SIZE if append else INITIAL_RESULT_CARDS
+    chunk = shown[start : start + step]
+    loaded = min(total, start + len(chunk))
+    cards = "\n".join(render_card(p) for p in chunk)
+    if not chunk and not append:
         cards = render_empty_state(active_tab, query)
     return {
         "html": cards,
-        "summary_html": render_summary_html(
-            len(shown), active_tab, len(selected_stores)
+        "summary_html": (
+            "" if append else render_summary_html(total, active_tab, len(selected_stores))
         ),
-        "errors_html": render_errors_html(errors),
-        "more_html": render_more_button(len(shown)),
-        "count": len(shown),
+        "errors_html": "" if append else render_errors_html(errors),
+        "more_html": render_more_button(total, loaded),
+        "count": total,
+        "loaded": loaded,
+        "offset": start,
+        "next_offset": loaded,
     }
 
 
@@ -773,12 +811,13 @@ def render_page(
     )
 
     shown = filter_and_sort_products(products, sale_filter, sort_by)
+    initial_cards = shown[:INITIAL_RESULT_CARDS]
 
-    cards = "\n".join(render_card(p) for p in shown)
+    cards = "\n".join(render_card(p) for p in initial_cards)
     if searched and not shown:
         cards = render_empty_state(active_tab, query)
 
-    more_button = render_more_button(len(shown))
+    more_button = render_more_button(len(shown), len(initial_cards))
 
     errors_html = render_errors_html(errors)
 
@@ -1577,6 +1616,7 @@ def render_page(
 
   var ACTIVE_TAB = {json.dumps(active_tab)};
   var PAGE_SIZE = {PAGE_SIZE};
+  var INITIAL_CARDS = {INITIAL_RESULT_CARDS};
   var PAGE_CATEGORY = {json.dumps(category)};
   var POPULAR_QUERIES = {json.dumps(POPULAR_QUERIES, ensure_ascii=False)};
 
@@ -2338,26 +2378,61 @@ def render_page(
     return html;
   }}
 
+  function activeSearchForm() {{
+    var tab = ACTIVE_TAB || 'search';
+    var form = document.querySelector('form[data-live][data-tab="' + tab + '"]');
+    if (form) return form;
+    var forms = document.querySelectorAll('form[data-live]');
+    return forms.length ? forms[0] : null;
+  }}
+
   function bindMoreButton() {{
-    var grid = document.getElementById('grid');
     var more = document.getElementById('more');
-    if (!grid) return;
-    var all = Array.prototype.slice.call(grid.querySelectorAll('.card'));
-    var shown = PAGE_SIZE;
-    all.forEach(function (card, i) {{ card.hidden = i >= shown; }});
-    if (more) {{
-      more.hidden = all.length <= shown;
-      more.textContent = t('show_more') + ' (' + Math.max(0, all.length - shown) + ')';
-      more.onclick = function () {{
-        shown += PAGE_SIZE;
-        all.forEach(function (card, i) {{ card.hidden = i >= shown; }});
-        if (shown >= all.length) {{
-          more.hidden = true;
-        }} else {{
-          more.textContent = t('show_more') + ' (' + (all.length - shown) + ')';
-        }}
-      }};
-    }}
+    if (!more) return;
+    more.onclick = function () {{
+      if (more.disabled) return;
+      var form = activeSearchForm();
+      var tab = form
+        ? (form.getAttribute('data-tab') || ACTIVE_TAB || 'search')
+        : (ACTIVE_TAB || 'search');
+      var endpoint = tab === 'search' ? '/api/search' : '/api/sales';
+      var params;
+      if (form) {{
+        params = formParams(form);
+      }} else {{
+        params = new URLSearchParams();
+        params.set('tab', tab);
+      }}
+      params.set('format', 'html');
+      params.set('append', '1');
+      params.set('offset', String(more.getAttribute('data-offset') || INITIAL_CARDS));
+      var grid = document.getElementById('grid');
+      var wrap = document.getElementById('more-wrap');
+      var label = more.textContent;
+      more.disabled = true;
+      more.textContent = t('searching');
+      fetch(endpoint + '?' + params.toString(), {{
+        headers: {{ 'X-Telegram-Init-Data': initData() }}
+      }})
+        .then(function (res) {{ return res.json(); }})
+        .then(function (data) {{
+          if (grid && data && data.html) {{
+            var holder = document.createElement('div');
+            holder.innerHTML = data.html;
+            while (holder.firstChild) {{
+              grid.appendChild(holder.firstChild);
+            }}
+          }}
+          if (wrap) wrap.innerHTML = (data && data.more_html) || '';
+          bindMoreButton();
+          applyLang(currentLang());
+          loadFavoriteKeys();
+        }})
+        .catch(function () {{
+          more.disabled = false;
+          more.textContent = label;
+        }});
+    }};
   }}
 
   function formParams(form) {{
@@ -3758,6 +3833,16 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             limit = DEFAULT_RESULT_LIMIT
         limit = max(5, min(limit, DEFAULT_RESULT_LIMIT))
+        try:
+            offset = int((params.get("offset") or ["0"])[0])
+        except (TypeError, ValueError):
+            offset = 0
+        offset = max(0, offset)
+        append = (params.get("append") or [""])[0].strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
 
         raw_stores = params.get("stores")
         if raw_stores is None:
@@ -3805,6 +3890,9 @@ class Handler(BaseHTTPRequestHandler):
         errors: list[tuple[str, str]] = []
         wants_html = (params.get("format") or [""])[0].strip().lower() == "html"
         if parsed.path == "/api/search":
+            normalized_query = normalize_query(query)
+            if normalized_query and not append:
+                STORE.record_search_query(normalized_query)
             found, errors = find_products(
                 query or "продукт", selected_stores, limit, location=location
             )
@@ -3832,6 +3920,8 @@ class Handler(BaseHTTPRequestHandler):
                         sale_filter,
                         sort_by,
                         location,
+                        offset=offset,
+                        append=append,
                     )
                 )
             else:
@@ -3866,6 +3956,8 @@ class Handler(BaseHTTPRequestHandler):
                         sale_filter,
                         sort_by,
                         location,
+                        offset=offset,
+                        append=append,
                     )
                 )
             else:
@@ -3924,6 +4016,62 @@ def _prewarm_location() -> None:
         print(f"[prewarm] Не вдалося прогріти геолокацію: {exc}", flush=True)
 
 
+def _warm_popular_searches() -> None:
+    """Тихо прогріває кеш популярних запитів після старту.
+
+    Спершу чекає 6–9 секунд, щоб сервер спокійно піднявся й встиг прогріти
+    геолокацію. Далі послідовно по одному запиту з паузами 2–3 секунди;
+    свіжі записи в денному кеші пропускаються.
+    """
+    time.sleep(random.uniform(6.0, 9.0))
+    location: dict | None = None
+    try:
+        location = resolve_location(None, None, "")
+    except Exception as exc:  # noqa: BLE001 — прогрів не має ламати запуск
+        print(f"[warmup] Не вдалося визначити локацію: {exc}", flush=True)
+
+    queries: list[str] = []
+    try:
+        queries.extend(
+            str(row.get("query") or "")
+            for row in STORE.top_search_queries(10)
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warmup] Не вдалося прочитати топ запитів: {exc}", flush=True)
+    queries.extend(WARMUP_QUERIES)
+
+    seen: set[str] = set()
+    for raw in queries:
+        normalized = normalize_query(raw)
+        if not normalized or normalized in seen or len(normalized) < 2:
+            continue
+        seen.add(normalized)
+        if search_cache_fresh(
+            normalized,
+            list(STORES),
+            DEFAULT_RESULT_LIMIT,
+            location=location,
+        ):
+            print(f"[warmup] {normalized!r}: свіжий кеш, пропускаю", flush=True)
+            continue
+        started = time.monotonic()
+        try:
+            found, _errors = find_products(
+                normalized,
+                list(STORES),
+                DEFAULT_RESULT_LIMIT,
+                location=location,
+            )
+            elapsed = time.monotonic() - started
+            print(
+                f"[warmup] {normalized!r}: {len(found)} товарів за {elapsed:.1f}s",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"[warmup] {normalized!r}: помилка {exc}", flush=True)
+        time.sleep(random.uniform(2.0, 3.0))
+
+
 def main() -> None:
     if sys.platform == "win32":
         for stream in (sys.stdout, sys.stderr):
@@ -3946,6 +4094,9 @@ def main() -> None:
     url = f"http://localhost:{port}"
     print(f"Сервер запущено: {url}", flush=True)
     threading.Thread(target=_prewarm_location, name="prewarm-location", daemon=True).start()
+    threading.Thread(
+        target=_warm_popular_searches, name="warmup-searches", daemon=True
+    ).start()
     ip = local_ip()
     if ip and not on_render:
         print(f"Локальна IP-адреса: http://{ip}:{port}", flush=True)

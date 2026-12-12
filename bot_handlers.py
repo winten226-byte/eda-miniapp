@@ -31,6 +31,7 @@ from aiogram.types import (
 )
 
 from price_finder import STORES, find_products, resolve_location
+from query_normalize import normalize_query
 from price_history import PriceHistory
 from favorites import ALERT_LABELS, FavoriteStore
 from stats_store import StatsStore
@@ -949,6 +950,13 @@ def register_handlers(
             )
         except Exception:
             found = []
+
+        try:
+            normalized = normalize_query(text)
+            if normalized and len(normalized) >= 2:
+                stats.record_search_query(normalized)
+        except Exception:  # noqa: BLE001 — аналітика не блокує інлайн-пошук
+            pass
 
         results: list[InlineQueryResultArticle] = []
         for index, product in enumerate(found[:10], start=1):

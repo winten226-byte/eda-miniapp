@@ -33,6 +33,7 @@ from aiogram import Bot, Dispatcher
 from bot_handlers import register_handlers
 from favorites import FavoriteStore, alerts_loop, env_alerts_enabled
 from price_history import PriceHistory, history_loop
+from search_cache import configure_db as configure_search_cache_db
 from stats_store import StatsStore, parse_admin_ids
 
 HERE = Path(__file__).resolve().parent
@@ -106,6 +107,7 @@ async def main() -> None:
         )
 
     stats = StatsStore(admin_ids=parse_admin_ids())
+    configure_search_cache_db(stats.get_db)
     history = PriceHistory()
     favorites = FavoriteStore()
     bot = Bot(token=token)
