@@ -86,6 +86,21 @@ def _decode(payload: str) -> Any:
     return json.loads(raw.decode("utf-8"))
 
 
+def _soft_expired(value: Any) -> bool:
+    """Чи прострочений «м'який» термін придатності запису.
+
+    Повний результат живе до київської півночі, а частковий (із помилками
+    мереж) — лише ``soft_until`` секунд, щоб наступний запит міг добрати дані.
+    """
+    if not isinstance(value, dict):
+        return False
+    try:
+        until = float(value.get("soft_until") or 0)
+    except (TypeError, ValueError):
+        return False
+    return until > 0 and time.time() >= until
+
+
 class SearchCache:
     """Двошаровий кеш (пам'ять + БД) з добовою межею за Києвом."""
 
@@ -107,9 +122,14 @@ class SearchCache:
         with self._memory_lock:
             hit = self._memory.get(key)
             if hit and hit[0] == day:
-                return True
+                return not _soft_expired(hit[1])
         row = self._db_get(key)
-        return bool(row and str(row.get("kyiv_date") or "") == day)
+        if not row or str(row.get("kyiv_date") or "") != day:
+            return False
+        try:
+            return not _soft_expired(_decode(str(row.get("payload") or "")))
+        except Exception:  # noqa: BLE001 — зіпсований запис вважаємо несвіжим
+            return False
 
     def get_or_compute(
         self,
@@ -135,9 +155,12 @@ class SearchCache:
                 except Exception as exc:  # noqa: BLE001 — зіпсований запис перерахуємо
                     print(f"[search-cache] Не вдалося прочитати запис: {exc}", flush=True)
                 else:
-                    self._memory_put(key, day, value)
-                    self._log("HIT", label, started, "db")
-                    return value
+                    if _soft_expired(value):
+                        self._log("EXPIRED", label, started, "db-soft")
+                    else:
+                        self._memory_put(key, day, value)
+                        self._log("HIT", label, started, "db")
+                        return value
             else:
                 self._log("EXPIRED", label, started, "db")
 
@@ -153,6 +176,9 @@ class SearchCache:
                 try:
                     value = _decode(str(row.get("payload") or ""))
                 except Exception:
+                    value = _MISS
+                if value is not _MISS and _soft_expired(value):
+                    self._log("EXPIRED", label, started, "db-soft")
                     value = _MISS
                 if value is not _MISS:
                     self._memory_put(key, day, value)
@@ -180,7 +206,7 @@ class SearchCache:
     def _memory_get(self, key: str, day: str) -> Any:
         with self._memory_lock:
             hit = self._memory.get(key)
-            if hit and hit[0] == day:
+            if hit and hit[0] == day and not _soft_expired(hit[1]):
                 return hit[1]
             if hit:
                 self._memory.pop(key, None)

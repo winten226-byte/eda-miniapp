@@ -101,6 +101,24 @@ FEEDBACK_MAX = 10  # повідомлень з однієї адреси за в
 _feedback_lock = threading.Lock()
 _feedback_hits: dict[str, list[float]] = defaultdict(list)
 
+# Час останнього «живого» пошуку. Фоновий прогрів кешу поступається
+# користувачам, щоб не забирати в них мережеві слоти.
+_user_search_lock = threading.Lock()
+_last_user_search_at = 0.0
+USER_SEARCH_QUIET_SECONDS = 15.0
+
+
+def note_user_search() -> None:
+    global _last_user_search_at
+    with _user_search_lock:
+        _last_user_search_at = time.time()
+
+
+def user_search_recent() -> bool:
+    with _user_search_lock:
+        return time.time() - _last_user_search_at < USER_SEARCH_QUIET_SECONDS
+
+
 # Спільне сховище користувачів, подій і відгуків. Підключення ліниве:
 # якщо база тимчасово недоступна, пошук цін продовжує працювати.
 STORE = StatsStore(admin_ids=parse_admin_ids())
@@ -692,17 +710,26 @@ def render_summary_html(
     )
 
 
-def render_errors_html(errors: list[tuple[str, str]]) -> str:
-    """Повідомлення про помилки магазинів."""
+def render_errors_html(
+    errors: list[tuple[str, str]], has_results: bool = False
+) -> str:
+    """Повідомлення про помилки магазинів.
+
+    Якщо частина товарів усе ж завантажилась, пишемо м'якше («деякі магазини
+    не відповіли»), а не лякаємо повним «не вдалося отримати дані».
+    """
     if not errors:
         return ""
     items = "".join(
         f"<li><b>{esc(store)}</b>: {esc(msg)}</li>" for store, msg in errors
     )
-    return (
-        "<div class='alert'><b data-i18n='errors_title'>Не вдалося отримати дані:</b>"
-        f"<ul>{items}</ul></div>"
-    )
+    if has_results:
+        title = (
+            "<b data-i18n='errors_partial'>Деякі магазини не відповіли:</b>"
+        )
+    else:
+        title = "<b data-i18n='errors_title'>Не вдалося отримати дані:</b>"
+    return f"<div class='alert'>{title}<ul>{items}</ul></div>"
 
 
 def render_results_fragment(
@@ -738,7 +765,9 @@ def render_results_fragment(
         "summary_html": (
             "" if append else render_summary_html(total, active_tab, len(selected_stores))
         ),
-        "errors_html": "" if append else render_errors_html(errors),
+        "errors_html": (
+            "" if append else render_errors_html(errors, has_results=bool(total))
+        ),
         "more_html": render_more_button(total, loaded),
         "count": total,
         "loaded": loaded,
@@ -819,7 +848,7 @@ def render_page(
 
     more_button = render_more_button(len(shown), len(initial_cards))
 
-    errors_html = render_errors_html(errors)
+    errors_html = render_errors_html(errors, has_results=bool(shown))
 
     summary = ""
     if searched:
@@ -1716,6 +1745,7 @@ def render_page(
       favorites_error: 'Не вдалося завантажити обране. Спробуйте оновити сторінку.',
       summary_products: 'товарів', summary_sale_products: 'акційних товарів', summary_stores: 'магазинів',
       errors_title: 'Не вдалося отримати дані:',
+      errors_partial: 'Деякі магазини не відповіли:',
       cur: 'грн', cur_kg: 'грн/кг',
       badge_action: 'акція',
       sale_weighted: 'на вагу', sale_piece: 'штучно', sale_packed: 'упаковка',
@@ -1808,6 +1838,7 @@ def render_page(
       favorites_error: 'Не удалось загрузить избранное. Попробуйте обновить страницу.',
       summary_products: 'товаров', summary_sale_products: 'акционных товаров', summary_stores: 'магазинов',
       errors_title: 'Не удалось получить данные:',
+      errors_partial: 'Некоторые магазины не ответили:',
       cur: 'грн', cur_kg: 'грн/кг',
       badge_action: 'акция',
       sale_weighted: 'на вес', sale_piece: 'поштучно', sale_packed: 'упаковка',
@@ -1900,6 +1931,7 @@ def render_page(
       favorites_error: 'Could not load favorites. Try refreshing the page.',
       summary_products: 'products', summary_sale_products: 'deal products', summary_stores: 'stores',
       errors_title: 'Could not load data:',
+      errors_partial: 'Some stores did not respond:',
       cur: 'UAH', cur_kg: 'UAH/kg',
       badge_action: 'deal',
       sale_weighted: 'by weight', sale_piece: 'per piece', sale_packed: 'packed',
@@ -3891,6 +3923,7 @@ class Handler(BaseHTTPRequestHandler):
         wants_html = (params.get("format") or [""])[0].strip().lower() == "html"
         if parsed.path == "/api/search":
             normalized_query = normalize_query(query)
+            note_user_search()
             if normalized_query and not append:
                 STORE.record_search_query(normalized_query)
             found, errors = find_products(
@@ -3931,6 +3964,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if parsed.path == "/api/sales":
+            note_user_search()
             found, errors = search_sales(
                 category, selected_stores, limit, location=location
             )
@@ -3968,6 +4002,7 @@ class Handler(BaseHTTPRequestHandler):
 
         searched = active_tab == "sales" or (active_tab == "search" and bool(query))
         if searched:
+            note_user_search()
             if active_tab == "sales":
                 found, errors = search_sales(
                     category, selected_stores, limit, location=location
@@ -4054,6 +4089,11 @@ def _warm_popular_searches() -> None:
         ):
             print(f"[warmup] {normalized!r}: свіжий кеш, пропускаю", flush=True)
             continue
+        # Якщо користувач щойно шукав — поступаємося йому мережевими слотами.
+        waited = 0.0
+        while user_search_recent() and waited < 30.0:
+            time.sleep(3.0)
+            waited += 3.0
         started = time.monotonic()
         try:
             found, _errors = find_products(

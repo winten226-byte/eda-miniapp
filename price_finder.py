@@ -35,9 +35,14 @@ TIMEOUT = (4, 10)
 # Один спільний семафор обмежує кількість одночасних HTTP-запитів до сайтів.
 # Вкладені пули потоків більше не розганяють навантаження безконтрольно.
 _HTTP_SEMAPHORE = threading.BoundedSemaphore(10)
-# Скільки максимум чекаємо на весь пошук за всіма мережами.
-SEARCH_BUDGET = 15.0
+# Скільки максимум чекаємо на весь пошук за всіма мережами. Це лише запобіжник
+# проти «зависання» мережі: повний результат важливіший за штучне обрізання,
+# тому бюджет із запасом, а кожен запит має власні жорсткі таймаути.
+SEARCH_BUDGET = 25.0
 MAX_STORE_WORKERS = 6
+# Результат із помилками мереж кешуємо лише на короткий час, щоб наступний
+# запит міг добрати товари, але не смикав сайти на кожне відкриття.
+PARTIAL_CACHE_SECONDS = 180.0
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -92,7 +97,7 @@ VARUS_SHOP_ID, VARUS_REGION_ID = 1, 1
 # Варус віддає понад 300 ID на широкі запити (сир, молоко), тож на повний
 # пошук забираємо всі доступні позиції. Це стеля безпеки, а не ціль: зазвичай
 # multisearch вичерпується раніше (сир ~1000, ковбаса ~330).
-VARUS_FULL_LIMIT = 600
+VARUS_FULL_LIMIT = 2000
 # Менші запити (наприклад, інлайн-пошук на 5 товарів) не варто роздувати.
 VARUS_FULL_THRESHOLD = 100
 SILPO_BRANCH = "1edb6b53-596c-6d06-b5f0-b5ff7ea46636"
@@ -113,6 +118,16 @@ ATB_SEARCH_URL = "https://www.atbmarket.com/sch"
 ATB_SEARCH_PAGE_SIZE = 34
 ATB_SEARCH_WORKERS = 2
 ATB_SEARCH_BATCH = 2
+# Скільки часу АТБ може витрачати на сторінки пошуку. Якщо не встигає —
+# не віддаємо неповний список: переходимо на резервний API й за потреби
+# об'єднуємо результати, щоб жоден товар не загубився.
+ATB_SITE_BUDGET = 15.0
+ATB_SEARCH_BUDGET = 20.0
+ATB_PAGE_TIMEOUT = (3, 6)
+# Резервний шлях (API + сторінки товарів) не має «зависати»: уточнюємо ціну
+# лише для перших N товарів і з обмеженням часу, решту віддаємо з API.
+ATB_ENRICH_LIMIT = 24
+ATB_ENRICH_BUDGET = 2.5
 
 # --- Точні ціни АТБ зі сторінок товарів (первинне джерело для АТБ) ---
 # Сторінка товару віддає реальну ціну полиці у JSON-LD (лежить у перших ~7 КБ).
@@ -1064,20 +1079,59 @@ def _enrich_atb_from_site(product: Product, store_id: Optional[str]) -> None:
 
 
 def _enrich_atb_products(products: list[Product], store_id: Optional[str]) -> None:
+    """Уточнюємо ціни з сайту, але не чекаємо на сотні сторінок товарів.
+
+    Резервний шлях (API Multisearch) повертає ціни вже для обраного магазину,
+    тож для решти товарів лишаємо ціну з API й лише позначаємо можливу різницю.
+    """
     if not products:
         return
-    if _atb_site_blocked():
-        for product in products:
+
+    def mark_note(items: list[Product]) -> None:
+        for product in items:
+            if product.price_note:
+                continue
             has_discount = bool(product.old_price and product.old_price > product.price)
             product.price_note = ATB_SITE_FALLBACK_NOTE if has_discount else ""
+
+    if _atb_site_blocked():
+        mark_note(products)
         return
-    workers = max(1, min(ATB_SITE_WORKERS, len(products)))
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        list(
-            executor.map(
-                lambda product: _enrich_atb_from_site(product, store_id), products
-            )
+
+    subset = products[:ATB_ENRICH_LIMIT]
+    rest = products[ATB_ENRICH_LIMIT:]
+    workers = max(1, min(ATB_SITE_WORKERS, len(subset)))
+    executor = ThreadPoolExecutor(max_workers=workers)
+    futures = {
+        executor.submit(_enrich_atb_from_site, product, store_id): product
+        for product in subset
+    }
+    pending = set(futures)
+    deadline = time.monotonic() + ATB_ENRICH_BUDGET
+    try:
+        while pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            done, pending = wait(pending, timeout=remaining)
+            for future in done:
+                try:
+                    future.result()
+                except Exception:  # noqa: BLE001 — товар лишиться з ціною API
+                    pass
+    finally:
+        for future in pending:
+            future.cancel()
+        executor.shutdown(wait=False, cancel_futures=True)
+
+    if pending:
+        print(
+            f"[search] АТБ: уточнено {len(subset) - len(pending)}/"
+            f"{len(subset)} цін за {ATB_ENRICH_BUDGET:.1f}s",
+            flush=True,
         )
+    mark_note([futures[future] for future in pending])
+    mark_note(rest)
 
 
 def _atb_abs_url(href: str) -> str:
@@ -1183,15 +1237,36 @@ def _atb_search_fetch_page(
             ),
         },
         cookies=cookies,
-        timeout=TIMEOUT,
+        timeout=ATB_PAGE_TIMEOUT,
     )
     return _parse_atb_search_page(resp.text)
+
+
+class StorePartialError(Exception):
+    """Мережа віддала лише частину товарів; решту завантажити не вдалося."""
+
+    def __init__(self, products: list[Product], message: str):
+        super().__init__(message)
+        self.products = products
+
+
+class _AtbIncomplete(Exception):
+    """Пошук АТБ не завершився, але частину товарів уже вдалося зібрати."""
+
+    def __init__(self, products: list[Product], reason: str):
+        super().__init__(reason)
+        self.products = products
 
 
 def _search_atb_site(
     query: str, limit: int, store_id: Optional[str]
 ) -> list[Product]:
-    """Повний пошук АТБ через сторінку /sch (усі сторінки, паралельно)."""
+    """Повний пошук АТБ через сторінку /sch (усі сторінки, паралельно).
+
+    Якщо не вдалося завантажити якусь сторінку до кінця каталогу, кидає
+    ``_AtbIncomplete`` із уже зібраними товарами: виклик перейде на резервний
+    API й об'єднає результати, щоб не віддавати неповний список як повний.
+    """
     if limit <= 0:
         return []
     page_size = ATB_SEARCH_PAGE_SIZE
@@ -1213,58 +1288,170 @@ def _search_atb_site(
             products.append(product)
         return card_count
 
+    deadline = time.monotonic() + ATB_SITE_BUDGET
+    failed_pages: set[int] = set()
+    end_page: Optional[int] = None
+    incomplete = False
     page = 1
     while page <= max_pages and len(products) < limit:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            incomplete = True
+            break
         batch_end = min(page + ATB_SEARCH_BATCH, max_pages + 1)
         pages = list(range(page, batch_end))
-        results: dict[int, Optional[tuple[list[Product], int]]] = {}
-        with ThreadPoolExecutor(
+        results: dict[int, tuple[list[Product], int]] = {}
+        executor = ThreadPoolExecutor(
             max_workers=min(ATB_SEARCH_WORKERS, len(pages))
-        ) as executor:
-            futures = {
-                executor.submit(_atb_search_fetch_page, query, p, store_id): p
-                for p in pages
-            }
-            for future in as_completed(futures):
+        )
+        futures = {
+            executor.submit(_atb_search_fetch_page, query, p, store_id): p
+            for p in pages
+        }
+        pending = set(futures)
+        try:
+            done, pending = wait(pending, timeout=remaining)
+            for future in done:
                 p = futures[future]
                 try:
                     results[p] = future.result()
-                except Exception:  # noqa: BLE001 — одну сторінку можна пропустити
-                    results[p] = None
+                except Exception:  # noqa: BLE001 — сторінку спробуємо іншим шляхом
+                    failed_pages.add(p)
+        finally:
+            for future in pending:
+                future.cancel()
+            executor.shutdown(wait=False, cancel_futures=True)
 
         # Остання сторінка АТБ не завжди коротша за 34: буває 34, 31 і ще 5
         # товарів на наступній. Тому кінець — це саме порожня сторінка, а не
         # «менше за розмір». Зайвий порожній запит дешевший за втрачені товари.
-        reached_end = False
         for p in pages:
             result = results.get(p)
             if result is None:
                 continue
             if collect(result) <= 0:
-                reached_end = True
+                end_page = p
                 break
             if len(products) >= limit:
                 break
-        if reached_end or len(products) >= limit:
+        if pending:
+            incomplete = True
+            break
+        if end_page is not None or len(products) >= limit:
             break
         page = batch_end
+
+    # Помилки сторінок після реального кінця каталогу нічого не гублять.
+    relevant_failures = {
+        p for p in failed_pages if end_page is None or p < end_page
+    }
+    # Одна повторна спроба для сторінок, що не відповіли: краще добрати їх,
+    # ніж показати неповний список або замінити його коротким API-фолбеком.
+    if relevant_failures and len(products) < limit:
+        remaining = deadline - time.monotonic()
+        if remaining > 0.5:
+            retry_pages = sorted(relevant_failures)
+            executor = ThreadPoolExecutor(
+                max_workers=min(ATB_SEARCH_WORKERS, len(retry_pages))
+            )
+            futures = {
+                executor.submit(_atb_search_fetch_page, query, p, store_id): p
+                for p in retry_pages
+            }
+            pending = set(futures)
+            try:
+                done, pending = wait(pending, timeout=remaining)
+                for future in done:
+                    p = futures[future]
+                    try:
+                        result = future.result()
+                    except Exception:  # noqa: BLE001 — сторінка справді недоступна
+                        continue
+                    if result[1] > 0:
+                        collect(result)
+                        relevant_failures.discard(p)
+            finally:
+                for future in pending:
+                    future.cancel()
+                executor.shutdown(wait=False, cancel_futures=True)
+
+    if (relevant_failures or incomplete) and len(products) < limit:
+        raise _AtbIncomplete(
+            products[:limit],
+            "АТБ: не вдалося завантажити всі сторінки пошуку",
+        )
     return products[:limit]
+
+
+def _merge_atb_products(
+    primary: list[Product], secondary: list[Product]
+) -> list[Product]:
+    """Об'єднує сторінковий пошук і API АТБ без дублів.
+
+    Сторінка товару має точнішу ціну для обраного магазину, тому товари з
+    ``primary`` мають пріоритет над тими самими позиціями з ``secondary``.
+    """
+    merged: list[Product] = []
+    seen: set[str] = set()
+    for product in [*primary, *secondary]:
+        key = product.url or f"{product.name}|{product.weight}"
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(product)
+    return merged
 
 
 def search_atb(query: str, limit: int, location: dict | None = None) -> list[Product]:
     atb_shop = (location or {}).get("atb") or {}
     store_id = str(atb_shop.get("id") or "").strip() or None
+    deadline = time.monotonic() + ATB_SEARCH_BUDGET
+    site_products: list[Product] = []
+    site_error: Optional[Exception] = None
     try:
-        products = _search_atb_site(query, limit, store_id)
-    except Exception:  # noqa: BLE001 — сайт може відповісти не так, як очікуємо
-        products = []
-    if products:
-        return products
+        site_products = _search_atb_site(query, limit, store_id)
+    except _AtbIncomplete as exc:
+        site_products = exc.products
+        site_error = exc
+    except Exception as exc:  # noqa: BLE001 — сайт може відповісти не так, як очікуємо
+        site_error = exc
+    if site_products and site_error is None:
+        return site_products
     # Резерв: старий API пошуку + уточнення ціни зі сторінок товарів.
-    return _search_atb_api(query, limit, location)
+    # Не виходимо за спільний бюджет АТБ, інакше пошук знову «залипне».
+    remaining = deadline - time.monotonic()
+    # Лишаємо час на уточнення цін після API, щоб не вийти за бюджет АТБ.
+    usable = remaining - ATB_ENRICH_BUDGET
+    if usable < 0.5:
+        if site_products:
+            # Товари є, але список неповний — покажемо їх із попередженням.
+            raise StorePartialError(
+                site_products, "частину товарів не вдалося завантажити"
+            )
+        if site_error is not None:
+            raise site_error
+        return []
+    timeout = (min(ATB_PAGE_TIMEOUT[0], usable), min(ATB_PAGE_TIMEOUT[1], usable))
+    api_products = _search_atb_api(query, limit, location, timeout=timeout)
+    merged = _merge_atb_products(site_products, api_products) if site_products else api_products
+    if site_error is not None:
+        # Сторінковий пошук не завершився навіть після повторів: віддаємо все,
+        # що вдалося зібрати, і чесно попереджаємо про неповний список.
+        if not merged:
+            raise site_error
+        raise StorePartialError(
+            merged, "частину товарів не вдалося завантажити"
+        )
+    return merged
 
 
-def _search_atb_api(query: str, limit: int, location: dict | None = None) -> list[Product]:
+def _search_atb_api(
+    query: str,
+    limit: int,
+    location: dict | None = None,
+    *,
+    timeout: tuple[float, float] = TIMEOUT,
+) -> list[Product]:
     atb_shop = (location or {}).get("atb") or {}
     params = {
         "id": ATB_MS_ID,
@@ -1287,6 +1474,7 @@ def _search_atb_api(query: str, limit: int, location: dict | None = None) -> lis
             "Origin": "https://www.atbmarket.com",
             "Referer": "https://www.atbmarket.com/",
         },
+        timeout=timeout,
     )
     results = resp.json().get("results")
     if not isinstance(results, dict):
@@ -1382,7 +1570,7 @@ def _varus_search_ids(query: str, limit: int) -> list[str]:
     max_pages = max(1, math.ceil(limit / page_size))
     # Сторінки незалежні за offset, тож тягнемо їх пачками паралельно, а
     # обробляємо строго по порядку — щоб зберегти релевантність видачі.
-    batch_size = 8
+    batch_size = 4
     page_index = 0
     while page_index < max_pages:
         count = min(batch_size, max_pages - page_index)
@@ -1462,7 +1650,7 @@ def search_varus(query: str, limit: int, location: dict | None = None) -> list[P
     # GraphQL приймає багато товарів в одному запиті; 100 на запит швидше за 50
     # (менше round-trip'ів), а частини вантажимо паралельно.
     chunks = _chunks(ids, 100)
-    workers = max(1, min(4, len(chunks)))
+    workers = max(1, min(3, len(chunks)))
     with ThreadPoolExecutor(max_workers=workers) as executor:
         groups = list(executor.map(lambda chunk: _varus_fetch_chunk(chunk, shop_id), chunks))
 
@@ -2000,7 +2188,7 @@ def _search_cache_key(
     # limit і режим фільтрації згортаємо в «магазини», щоб маленький
     # інлайн-пошук не витісняв повний результат на 300 товарів.
     scope = f"{stores}|limit={int(limit)}|filter={filter_mode}"
-    return f"v1|{query}|{_location_cache_key(location)}|{scope}"
+    return f"v2|{query}|{_location_cache_key(location)}|{scope}"
 
 
 def search_cache_fresh(
@@ -2077,6 +2265,9 @@ def _find_products_uncached(
         if branch_info.get("branch_id"):
             branch_ids = [branch_info["branch_id"]]
 
+    # Часткові результати передаємо разом із попередженням, а не мовчки.
+    store_errors: dict[str, str] = {}
+
     def load_store(key: str) -> list[Product]:
         store_name = STORES[key][0]
         started = time.monotonic()
@@ -2105,6 +2296,15 @@ def _find_products_uncached(
                 if key == "varus" and limit >= VARUS_FULL_THRESHOLD:
                     store_limit = max(limit, VARUS_FULL_LIMIT)
                 products = STORES[key][1](query, store_limit, loc)
+        except StorePartialError as exc:
+            elapsed = time.monotonic() - started
+            store_errors[key] = str(exc)
+            print(
+                f"[search] {store_name} {query!r}: частково {len(exc.products)} "
+                f"за {elapsed:.1f}s — {exc}",
+                flush=True,
+            )
+            return exc.products
         except Exception as exc:
             elapsed = time.monotonic() - started
             print(
@@ -2144,13 +2344,17 @@ def _find_products_uncached(
                     errors.append(
                         (STORES[key][0], f"{type(exc).__name__}: {exc}")
                     )
+                else:
+                    message = store_errors.pop(key, "")
+                    if message:
+                        errors.append((STORES[key][0], message))
         if pending:
             for future in pending:
                 key = futures[future]
                 errors.append(
                     (
                         STORES[key][0],
-                        f"перевищено час пошуку ({SEARCH_BUDGET:.0f} с)",
+                        "не встиг відповісти вчасно",
                     )
                 )
                 future.cancel()
@@ -2237,7 +2441,12 @@ def find_products(
                 if extra:
                     products = extra
                     break
-        return _serialize_search(products, errors)
+        payload = _serialize_search(products, errors)
+        if errors:
+            # Частковий результат (мережа не відповіла) не «залипає» до півночі:
+            # через кілька хвилин запит повториться й добратиме дані.
+            payload["soft_until"] = time.time() + PARTIAL_CACHE_SECONDS
+        return payload
 
     key = _search_cache_key(
         normalized, store_keys, safe_limit, filter_mode, location
