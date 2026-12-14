@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import uuid
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
@@ -34,10 +34,11 @@ from search_cache import get_search_cache
 TIMEOUT = (4, 10)
 # Один спільний семафор обмежує кількість одночасних HTTP-запитів до сайтів.
 # Вкладені пули потоків більше не розганяють навантаження безконтрольно.
-_HTTP_SEMAPHORE = threading.BoundedSemaphore(10)
-# Скільки максимум чекаємо на весь пошук за всіма мережами. Це лише запобіжник
-# проти «зависання» мережі: повний результат важливіший за штучне обрізання,
-# тому бюджет із запасом, а кожен запит має власні жорсткі таймаути.
+# Трохи більше слотів, ніж раніше, щоб повний паралельний збір не простоював.
+_HTTP_SEMAPHORE = threading.BoundedSemaphore(16)
+# Поріг лише для евристики «повторити іншим варіантом запиту», коли не знайдено
+# жодного товару. Пошук по мережах не обрізається за часом: кожен магазин
+# доводить свій список до кінця, а швидкість дають паралельність і кеш.
 SEARCH_BUDGET = 25.0
 MAX_STORE_WORKERS = 6
 # Результат із помилками мереж кешуємо лише на короткий час, щоб наступний
@@ -100,6 +101,19 @@ VARUS_SHOP_ID, VARUS_REGION_ID = 1, 1
 VARUS_FULL_LIMIT = 2000
 # Менші запити (наприклад, інлайн-пошук на 5 товарів) не варто роздувати.
 VARUS_FULL_THRESHOLD = 100
+# Посторінковий збір ID: API віддає до 50 за раз і знає точну кількість
+# збігів (`total`), тож качаємо рівно стільки сторінок, скільки є, паралельно.
+# 8 воркерів дають ~2 с на весь список без 429; ретраї з паузою — на випадок
+# тимчасового обмеження частоти.
+VARUS_ID_PAGE_SIZE = 50
+VARUS_ID_WORKERS = 8
+VARUS_ID_TIMEOUT = (3, 6)
+VARUS_ID_RETRIES = 3
+VARUS_CHUNK_SIZE = 100
+VARUS_CHUNK_WORKERS = 5
+VARUS_CHUNK_RETRIES = 2
+# Стеля безпеки проти «нескінченного» каталогу: стільки сирих ID максимум.
+VARUS_SCAN_CEILING = 8000
 SILPO_BRANCH = "1edb6b53-596c-6d06-b5f0-b5ff7ea46636"
 SILPO_BRANCHES_URL = "https://sf-ecom-api.silpo.ua/v1/uk/branches"
 SILPO_IMG_BASE = "https://images.silpo.ua/v2/products/300x300/webp/"
@@ -116,13 +130,14 @@ ATB_HOME_URL = "https://www.atbmarket.com/"
 # JSON-LD сторінки товару. Тому не треба добивати ціну окремими запитами.
 ATB_SEARCH_URL = "https://www.atbmarket.com/sch"
 ATB_SEARCH_PAGE_SIZE = 34
-ATB_SEARCH_WORKERS = 2
-ATB_SEARCH_BATCH = 2
-# Скільки часу АТБ може витрачати на сторінки пошуку. Якщо не встигає —
-# не віддаємо неповний список: переходимо на резервний API й за потреби
-# об'єднуємо результати, щоб жоден товар не загубився.
-ATB_SITE_BUDGET = 15.0
-ATB_SEARCH_BUDGET = 20.0
+# Сторінки важкі (HTML ~750 КБ), тож 4 паралельні — межа без блокувань сайту;
+# усе одно швидше за послідовний обхід.
+ATB_SEARCH_WORKERS = 4
+ATB_SEARCH_BATCH = 4
+# Скільки разів повторюємо сторінку, що не відповіла. Пошук не обрізається за
+# часом: або завантажуємо всі сторінки, або чесно попереджаємо, що частину
+# не вдалося дістати (і додаємо резервний API), щоб жоден товар не загубився.
+ATB_PAGE_RETRIES = 3
 ATB_PAGE_TIMEOUT = (3, 6)
 # Резервний шлях (API + сторінки товарів) не має «зависати»: уточнюємо ціну
 # лише для перших N товарів і з обмеженням часу, решту віддаємо з API.
@@ -1288,39 +1303,26 @@ def _search_atb_site(
             products.append(product)
         return card_count
 
-    deadline = time.monotonic() + ATB_SITE_BUDGET
     failed_pages: set[int] = set()
     end_page: Optional[int] = None
-    incomplete = False
     page = 1
     while page <= max_pages and len(products) < limit:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            incomplete = True
-            break
         batch_end = min(page + ATB_SEARCH_BATCH, max_pages + 1)
         pages = list(range(page, batch_end))
         results: dict[int, tuple[list[Product], int]] = {}
-        executor = ThreadPoolExecutor(
+        with ThreadPoolExecutor(
             max_workers=min(ATB_SEARCH_WORKERS, len(pages))
-        )
-        futures = {
-            executor.submit(_atb_search_fetch_page, query, p, store_id): p
-            for p in pages
-        }
-        pending = set(futures)
-        try:
-            done, pending = wait(pending, timeout=remaining)
-            for future in done:
+        ) as executor:
+            futures = {
+                executor.submit(_atb_search_fetch_page, query, p, store_id): p
+                for p in pages
+            }
+            for future in as_completed(futures):
                 p = futures[future]
                 try:
                     results[p] = future.result()
-                except Exception:  # noqa: BLE001 — сторінку спробуємо іншим шляхом
+                except Exception:  # noqa: BLE001 — сторінку повторимо нижче
                     failed_pages.add(p)
-        finally:
-            for future in pending:
-                future.cancel()
-            executor.shutdown(wait=False, cancel_futures=True)
 
         # Остання сторінка АТБ не завжди коротша за 34: буває 34, 31 і ще 5
         # товарів на наступній. Тому кінець — це саме порожня сторінка, а не
@@ -1334,9 +1336,6 @@ def _search_atb_site(
                 break
             if len(products) >= limit:
                 break
-        if pending:
-            incomplete = True
-            break
         if end_page is not None or len(products) >= limit:
             break
         page = batch_end
@@ -1345,37 +1344,31 @@ def _search_atb_site(
     relevant_failures = {
         p for p in failed_pages if end_page is None or p < end_page
     }
-    # Одна повторна спроба для сторінок, що не відповіли: краще добрати їх,
-    # ніж показати неповний список або замінити його коротким API-фолбеком.
-    if relevant_failures and len(products) < limit:
-        remaining = deadline - time.monotonic()
-        if remaining > 0.5:
-            retry_pages = sorted(relevant_failures)
-            executor = ThreadPoolExecutor(
-                max_workers=min(ATB_SEARCH_WORKERS, len(retry_pages))
-            )
+    # Повторюємо недоступні сторінки кілька разів — без обрізання за часом.
+    attempt = 0
+    while relevant_failures and attempt < ATB_PAGE_RETRIES and len(products) < limit:
+        attempt += 1
+        retry_pages = sorted(relevant_failures)
+        with ThreadPoolExecutor(
+            max_workers=min(ATB_SEARCH_WORKERS, len(retry_pages))
+        ) as executor:
             futures = {
                 executor.submit(_atb_search_fetch_page, query, p, store_id): p
                 for p in retry_pages
             }
-            pending = set(futures)
-            try:
-                done, pending = wait(pending, timeout=remaining)
-                for future in done:
-                    p = futures[future]
-                    try:
-                        result = future.result()
-                    except Exception:  # noqa: BLE001 — сторінка справді недоступна
-                        continue
-                    if result[1] > 0:
-                        collect(result)
-                        relevant_failures.discard(p)
-            finally:
-                for future in pending:
-                    future.cancel()
-                executor.shutdown(wait=False, cancel_futures=True)
+            for future in as_completed(futures):
+                p = futures[future]
+                try:
+                    result = future.result()
+                except Exception:  # noqa: BLE001 — спробуємо ще
+                    continue
+                # Сторінка відповіла (навіть порожня — це вже кінець каталогу).
+                collect(result)
+                relevant_failures.discard(p)
+        if len(products) >= limit:
+            break
 
-    if (relevant_failures or incomplete) and len(products) < limit:
+    if relevant_failures and len(products) < limit:
         raise _AtbIncomplete(
             products[:limit],
             "АТБ: не вдалося завантажити всі сторінки пошуку",
@@ -1405,7 +1398,6 @@ def _merge_atb_products(
 def search_atb(query: str, limit: int, location: dict | None = None) -> list[Product]:
     atb_shop = (location or {}).get("atb") or {}
     store_id = str(atb_shop.get("id") or "").strip() or None
-    deadline = time.monotonic() + ATB_SEARCH_BUDGET
     site_products: list[Product] = []
     site_error: Optional[Exception] = None
     try:
@@ -1415,34 +1407,25 @@ def search_atb(query: str, limit: int, location: dict | None = None) -> list[Pro
         site_error = exc
     except Exception as exc:  # noqa: BLE001 — сайт може відповісти не так, як очікуємо
         site_error = exc
-    if site_products and site_error is None:
+    if site_error is None and site_products:
         return site_products
-    # Резерв: старий API пошуку + уточнення ціни зі сторінок товарів.
-    # Не виходимо за спільний бюджет АТБ, інакше пошук знову «залипне».
-    remaining = deadline - time.monotonic()
-    # Лишаємо час на уточнення цін після API, щоб не вийти за бюджет АТБ.
-    usable = remaining - ATB_ENRICH_BUDGET
-    if usable < 0.5:
-        if site_products:
-            # Товари є, але список неповний — покажемо їх із попередженням.
-            raise StorePartialError(
-                site_products, "частину товарів не вдалося завантажити"
-            )
-        if site_error is not None:
-            raise site_error
-        return []
-    timeout = (min(ATB_PAGE_TIMEOUT[0], usable), min(ATB_PAGE_TIMEOUT[1], usable))
-    api_products = _search_atb_api(query, limit, location, timeout=timeout)
-    merged = _merge_atb_products(site_products, api_products) if site_products else api_products
-    if site_error is not None:
-        # Сторінковий пошук не завершився навіть після повторів: віддаємо все,
-        # що вдалося зібрати, і чесно попереджаємо про неповний список.
-        if not merged:
-            raise site_error
-        raise StorePartialError(
-            merged, "частину товарів не вдалося завантажити"
-        )
-    return merged
+
+    # Сайт не дав повного списку (або не дав нічого). Додаємо резервний API
+    # пошуку й об'єднуємо: краще більше товарів, ніж тихо втратити частину.
+    api_products = _search_atb_api(query, limit, location)
+    if site_products:
+        merged = _merge_atb_products(site_products, api_products)
+    else:
+        merged = api_products
+    if site_error is None:
+        return merged
+    if not merged:
+        raise site_error
+    # Частину сторінок так і не вдалося дістати: віддаємо все зібране й чесно
+    # попереджаємо, що список неповний.
+    raise StorePartialError(
+        merged, "частину товарів не вдалося завантажити"
+    )
 
 
 def _search_atb_api(
@@ -1539,7 +1522,10 @@ def _format_weight(value) -> str:
     return f"{amount:g} г"
 
 
-def _varus_fetch_ids_page(query: str, offset: int, page_size: int) -> list[str]:
+def _varus_fetch_ids_page(
+    query: str, offset: int, page_size: int
+) -> tuple[list[str], Optional[int]]:
+    """Одна сторінка ID Варуса: (ID, загальна кількість збігів або None)."""
     resp = get(
         "https://api.multisearch.io/",
         params={
@@ -1558,57 +1544,95 @@ def _varus_fetch_ids_page(query: str, offset: int, page_size: int) -> list[str]:
             "Origin": "https://varus.ua",
             "Referer": "https://varus.ua/",
         },
+        timeout=VARUS_ID_TIMEOUT,
     )
-    return list((resp.json().get("results") or {}).get("ids") or [])
+    payload = resp.json()
+    ids = list((payload.get("results") or {}).get("ids") or [])
+    total = payload.get("total")
+    try:
+        total_int = int(total) if total is not None else None
+    except (TypeError, ValueError):
+        total_int = None
+    return ids, total_int
 
 
-def _varus_search_ids(query: str, limit: int) -> list[str]:
-    """ID товарів Варуса з посторінковим добором (API віддає до 50 за раз)."""
-    page_size = 50
+def _varus_ids_page_safe(
+    query: str, offset: int, page_size: int
+) -> Optional[tuple[list[str], Optional[int]]]:
+    """Сторінка ID з ретраями: 429 і мережеві збої не мають губити товари."""
+    for attempt in range(VARUS_ID_RETRIES):
+        try:
+            return _varus_fetch_ids_page(query, offset, page_size)
+        except Exception as exc:  # noqa: BLE001 — спробуємо ще раз
+            is_429 = "429" in str(exc)
+            if attempt + 1 >= VARUS_ID_RETRIES:
+                return None
+            time.sleep((1.0 if is_429 else 0.3) * (attempt + 1))
+    return None
+
+
+def _varus_search_ids(
+    query: str, limit: int
+) -> tuple[list[str], bool, Optional[int]]:
+    """Повний список ID Варуса без ранньої зупинки.
+
+    ``total`` з API каже точну кількість збігів — тягнемо рівно стільки
+    сторінок (до ``limit``), паралельно. Повертає (ID, чи були збої, total).
+    """
+    page_size = VARUS_ID_PAGE_SIZE
+    first = _varus_ids_page_safe(query, 0, page_size)
+    if first is None:
+        return [], True, None
+    first_ids, total = first
     ids: list[str] = []
     seen: set[str] = set()
-    max_pages = max(1, math.ceil(limit / page_size))
-    # Сторінки незалежні за offset, тож тягнемо їх пачками паралельно, а
-    # обробляємо строго по порядку — щоб зберегти релевантність видачі.
-    batch_size = 4
-    page_index = 0
-    while page_index < max_pages:
-        count = min(batch_size, max_pages - page_index)
-        offsets = [(page_index + i) * page_size for i in range(count)]
-        with ThreadPoolExecutor(max_workers=count) as executor:
-            pages = list(
+
+    def add_page(page_ids: list[str]) -> None:
+        for raw_id in page_ids:
+            product_id = str(raw_id).split("_")[0]
+            if product_id.isdigit() and product_id not in seen:
+                seen.add(product_id)
+                ids.append(product_id)
+
+    add_page(first_ids)
+    if not first_ids:
+        # Порожня перша сторінка — або справді нуль збігів, або тимчасова
+        # відповідь. Якщо API каже, що збіги є, не здаємось і гортаємо далі.
+        if not total:
+            return [], False, total
+
+    # Скільки сторінок реально існує: від total, але не більше за limit і
+    # стелю безпеки. Раніше зупинялись на першій «порожній» пачці — через це
+    # могли загубити товари, що йшли далі після сторінки з дублями.
+    wanted = limit
+    if total is not None and total > 0:
+        wanted = min(wanted, total)
+    wanted = min(wanted, VARUS_SCAN_CEILING)
+    page_count = max(1, math.ceil(wanted / page_size))
+    pages = list(range(1, page_count))
+    failed = False
+    if pages:
+        with ThreadPoolExecutor(
+            max_workers=min(VARUS_ID_WORKERS, len(pages))
+        ) as executor:
+            results = list(
                 executor.map(
-                    lambda off: _varus_fetch_ids_page(query, off, page_size),
-                    offsets,
+                    lambda p: _varus_ids_page_safe(query, p * page_size, page_size),
+                    pages,
                 )
             )
-        stop = False
-        for page in pages:
-            if not page:
-                stop = True
+        for result in results:
+            if result is None:
+                failed = True
+                continue
+            page_ids, _ = result
+            # Порожню сторінку просто пропускаємо, а не обриваємо обхід:
+            # окрема тимчасова відповідь не має ховати решту каталогу.
+            if page_ids:
+                add_page(page_ids)
+            if len(ids) >= limit:
                 break
-            added = 0
-            for raw_id in page:
-                product_id = str(raw_id).split("_")[0]
-                if product_id.isdigit() and product_id not in seen:
-                    seen.add(product_id)
-                    ids.append(product_id)
-                    added += 1
-                    if len(ids) >= limit:
-                        stop = True
-                        break
-            if stop:
-                break
-            if len(page) < page_size:
-                stop = True
-                break
-            if added == 0:
-                stop = True
-                break
-        if stop:
-            break
-        page_index += count
-    return ids[:limit]
+    return ids[:limit], failed, total
 
 
 def _varus_fetch_chunk(ids: list[str], shop_id: int) -> list[Optional[dict]]:
@@ -1636,6 +1660,20 @@ def _varus_fetch_chunk(ids: list[str], shop_id: int) -> list[Optional[dict]]:
     return [data.get(f"p{i}") for i in range(len(ids))]
 
 
+def _varus_fetch_chunk_safe(
+    ids: list[str], shop_id: int
+) -> Optional[list[Optional[dict]]]:
+    """GraphQL-чанк з ретраями; None означає, що ці товари дістати не вдалося."""
+    for attempt in range(VARUS_CHUNK_RETRIES + 1):
+        try:
+            return _varus_fetch_chunk(ids, shop_id)
+        except Exception:  # noqa: BLE001 — спробуємо ще раз
+            if attempt >= VARUS_CHUNK_RETRIES:
+                return None
+            time.sleep(0.4 * (attempt + 1))
+    return None
+
+
 def search_varus(query: str, limit: int, location: dict | None = None) -> list[Product]:
     varus_shop = (location or {}).get("varus") or {}
     try:
@@ -1643,19 +1681,28 @@ def search_varus(query: str, limit: int, location: dict | None = None) -> list[P
     except (TypeError, ValueError):
         shop_id = VARUS_SHOP_ID
 
-    ids = _varus_search_ids(query, limit)
+    ids, ids_failed, _total = _varus_search_ids(query, limit)
     if not ids:
+        if ids_failed:
+            raise StorePartialError([], "не вдалося завантажити список товарів")
         return []
 
     # GraphQL приймає багато товарів в одному запиті; 100 на запит швидше за 50
-    # (менше round-trip'ів), а частини вантажимо паралельно.
-    chunks = _chunks(ids, 100)
-    workers = max(1, min(3, len(chunks)))
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        groups = list(executor.map(lambda chunk: _varus_fetch_chunk(chunk, shop_id), chunks))
+    # (менше round-trip'ів), а частини вантажимо паралельно (5 потоків).
+    chunks = _chunks(ids, VARUS_CHUNK_SIZE)
+    with ThreadPoolExecutor(
+        max_workers=min(VARUS_CHUNK_WORKERS, len(chunks))
+    ) as executor:
+        groups = list(
+            executor.map(lambda chunk: _varus_fetch_chunk_safe(chunk, shop_id), chunks)
+        )
 
     products: list[Product] = []
+    chunks_failed = 0
     for group in groups:
+        if group is None:
+            chunks_failed += 1
+            continue
         for item in group:
             if not item:
                 continue
@@ -1681,7 +1728,18 @@ def search_varus(query: str, limit: int, location: dict | None = None) -> list[P
             )
             if product:
                 products.append(product)
-    return products
+                if len(products) >= limit:
+                    break
+        if len(products) >= limit:
+            break
+
+    # Якщо частину сторінок/чанків не вдалося дістати — не вдаємо, що список
+    # повний: віддаємо зібране й попереджаємо (інакше товари тихо зникають).
+    if (ids_failed or chunks_failed) and len(products) < limit:
+        raise StorePartialError(
+            products[:limit], "частину товарів не вдалося завантажити"
+        )
+    return products[:limit]
 
 
 NOVUS_SEARCH_URL = "https://novus.ua/catalogsearch/result/"
@@ -2188,7 +2246,7 @@ def _search_cache_key(
     # limit і режим фільтрації згортаємо в «магазини», щоб маленький
     # інлайн-пошук не витісняв повний результат на 300 товарів.
     scope = f"{stores}|limit={int(limit)}|filter={filter_mode}"
-    return f"v2|{query}|{_location_cache_key(location)}|{scope}"
+    return f"v3|{query}|{_location_cache_key(location)}|{scope}"
 
 
 def search_cache_fresh(
@@ -2324,42 +2382,24 @@ def _find_products_uncached(
         max_workers=max(1, min(MAX_STORE_WORKERS, len(store_keys)))
     )
     futures = {executor.submit(load_store, key): key for key in store_keys}
-    pending = set(futures)
-    deadline = time.monotonic() + SEARCH_BUDGET
+    # Чекаємо всі магазини до кінця: краще довший, але повний результат, ніж
+    # обрізати пошук за часом і втратити товари. Швидкість дають паралельність
+    # та кеш, а не штучний дедлайн.
     try:
-        while pending:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            done, pending = wait(
-                pending, timeout=remaining, return_when=FIRST_COMPLETED
-            )
-            if not done:
-                break
-            for future in done:
-                key = futures[future]
-                try:
-                    all_products.extend(future.result())
-                except Exception as exc:  # noqa: BLE001
-                    errors.append(
-                        (STORES[key][0], f"{type(exc).__name__}: {exc}")
-                    )
-                else:
-                    message = store_errors.pop(key, "")
-                    if message:
-                        errors.append((STORES[key][0], message))
-        if pending:
-            for future in pending:
-                key = futures[future]
+        for future in as_completed(futures):
+            key = futures[future]
+            try:
+                all_products.extend(future.result())
+            except Exception as exc:  # noqa: BLE001
                 errors.append(
-                    (
-                        STORES[key][0],
-                        "не встиг відповісти вчасно",
-                    )
+                    (STORES[key][0], f"{type(exc).__name__}: {exc}")
                 )
-                future.cancel()
+            else:
+                message = store_errors.pop(key, "")
+                if message:
+                    errors.append((STORES[key][0], message))
     finally:
-        executor.shutdown(wait=False, cancel_futures=True)
+        executor.shutdown(wait=True)
 
     # Деякі мережі (Траш) мають кілька карток-дублів на один товар із різними
     # цінами. Схлопуємо однакові назва+вага в один товар і беремо найнижчу
