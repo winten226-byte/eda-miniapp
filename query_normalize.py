@@ -23,7 +23,6 @@ _APOSTROPHES = ("\u2019", "\u2018", "\u02bc", "\u00b4", "`")
 _EDGE_PUNCT = " \t\r\n.,!?;:()[]{}\"«»…—–-'\u2019\u2018\u02bc"
 _REPEAT_RE = re.compile(r"([^\W\d_])\1{2,}", re.UNICODE)
 _CYRILLIC_RE = re.compile(r"[а-яёіїєґ]", re.IGNORECASE)
-_NON_WORD_RE = re.compile(r"[^\w%.,'’ʼ]+", re.UNICODE)
 
 # Російські слова та основи -> українські відповідники. Пари навмисно
 # обмежені продуктами, які справді трапляються в запитах.
@@ -231,6 +230,12 @@ def _looks_food_cyrillic(word: str) -> bool:
         if len(known) >= len(prefix) and known.startswith(prefix):
             return True
         if len(word) >= 4 and len(known) >= 4 and word.startswith(known[:4]):
+            return True
+        # Короткі харчові слова ("сир", "мед", "сік", "чай", "рис") мають
+        # перевірятися за 3-символьним префіксом, інакше "сирок" не матчиться.
+        if len(known) == 3 and word.startswith(known):
+            return True
+        if len(word) == 3 and known.startswith(word):
             return True
     return False
 

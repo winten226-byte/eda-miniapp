@@ -74,13 +74,18 @@ def favorite_row(product: Any) -> dict | None:
         data = {}
     price = _num(base.get("price")) or 0.0
     old_price = _num(base.get("old_price"))
-    discount = _num(data.get("discount_percent"))
-    if discount is None:
+    raw_discount = data.get("discount_percent")
+    if raw_discount is None or raw_discount == "":
         discount = (
             round((old_price - price) / old_price * 100, 1)
             if old_price is not None and old_price > price
             else 0.0
         )
+    else:
+        try:
+            discount = float(raw_discount)
+        except (TypeError, ValueError):
+            discount = 0.0
     base.update(
         {
             "image": str(data.get("image") or "")[:1000],
@@ -221,6 +226,17 @@ class FavoriteStore:
         except Exception as exc:  # noqa: BLE001
             print(f"[favorites] Не вдалося прочитати ключі: {exc}", flush=True)
             return []
+
+    def keys_meta(self, user_id: str) -> dict[str, dict]:
+        """Ключі обраного + налаштування сповіщень (без важких полів)."""
+        db = self._get_db()
+        if db is None:
+            return {}
+        try:
+            return db.favorite_meta(user_id)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[favorites] Не вдалося прочитати метадані: {exc}", flush=True)
+            return {}
 
     def count(self, user_id: str) -> int:
         db = self._get_db()

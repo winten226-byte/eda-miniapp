@@ -249,7 +249,10 @@ class Database:
             CREATE TABLE IF NOT EXISTS user_settings (
                 user_id TEXT PRIMARY KEY,
                 alerts_enabled INTEGER NOT NULL DEFAULT 1,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                language TEXT NOT NULL DEFAULT 'uk',
+                preferred_stores TEXT NOT NULL DEFAULT '',
+                preferred_category TEXT NOT NULL DEFAULT ''
             )
             """,
             f"""
@@ -305,9 +308,12 @@ class Database:
                     else:
                         stmt = statement
                     conn.execute(stmt)
-                except Exception:
-                    # Колонка вже існує.
-                    pass
+                except Exception as exc:
+                    # Міграція має бути ідемпотентною лише для вже існуючої колонки.
+                    msg = str(exc).lower()
+                    if "duplicate column" in msg or "already exists" in msg:
+                        continue
+                    raise
 
     # ---------- Користувачі та події ----------
 
@@ -874,6 +880,30 @@ class Database:
             )
         return [str(row["product_key"]) for row in rows]
 
+    def favorite_meta(self, user_id: str) -> dict[str, dict]:
+        """Легкі метадані обраного (для позначки карток у пошуку)."""
+        with self._connect() as conn:
+            rows = self._rows(
+                conn.execute(
+                    self._sql(
+                        "SELECT product_key, alert_mode, target_price, alert_percent "
+                        "FROM favorites WHERE user_id = ?"
+                    ),
+                    (str(user_id or ""),),
+                )
+            )
+        result: dict[str, dict] = {}
+        for row in rows:
+            key = str(row.get("product_key") or "")
+            if not key:
+                continue
+            result[key] = {
+                "alert_mode": row.get("alert_mode") or "any",
+                "target_price": row.get("target_price"),
+                "alert_percent": float(row.get("alert_percent") or 0),
+            }
+        return result
+
     def favorite_count(self, user_id: str) -> int:
         with self._connect() as conn:
             return self._scalar(
@@ -1102,7 +1132,7 @@ class Database:
         if lang not in ("uk", "ru", "en"):
             lang = "uk"
         stores_raw = str(row.get("preferred_stores") or "").strip()
-        stores = [s for s in stores_raw.split(",") if s.strip()]
+        stores = [s.strip() for s in stores_raw.split(",") if s.strip()]
         category = str(row.get("preferred_category") or "dairy").strip() or "dairy"
         return {
             "user_id": uid,
@@ -1182,25 +1212,18 @@ class Database:
             return False
         now = iso_now()
         with self._lock, self._connect() as conn:
-            exists = self._rows(
-                conn.execute(
-                    self._sql(
-                        "SELECT id FROM referrals WHERE referred_id = ? LIMIT 1"
-                    ),
-                    (referred,),
-                )
-            )
-            if exists:
-                return False
-            conn.execute(
+            cursor = conn.execute(
                 self._sql(
                     """
                     INSERT INTO referrals (referrer_id, referred_id, created_at)
                     VALUES (?, ?, ?)
+                    ON CONFLICT (referred_id) DO NOTHING
                     """
                 ),
                 (referrer, referred, now),
             )
+            if int(cursor.rowcount or 0) <= 0:
+                return False
             conn.execute(
                 self._sql(
                     """
@@ -1223,16 +1246,11 @@ class Database:
         if not referrer:
             return 0
         with self._connect() as conn:
-            rows = self._rows(
-                conn.execute(
-                    self._sql(
-                        "SELECT COUNT(*) AS count FROM referrals WHERE referrer_id = ?"
-                    ),
-                    (referrer,),
-                )
+            return self._scalar(
+                conn,
+                "SELECT COUNT(*) AS count FROM referrals WHERE referrer_id = ?",
+                (referrer,),
             )
-        row = rows[0] if rows else {}
-        return int((row or {}).get("count") or 0)
 
     # ---------- Кеш пошуку та історія запитів ----------
 

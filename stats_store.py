@@ -16,8 +16,8 @@ from storage import Database, EVENT_COUNTERS, iso_now, parse_iso, utcnow
 
 HERE = Path(__file__).resolve().parent
 
-# Адміністратор за замовчуванням (додається до ADMIN_IDS з оточення).
-DEFAULT_ADMIN_IDS = {1591310608}
+# Адміністратори за замовчуванням (додаються до ADMIN_IDS з оточення).
+DEFAULT_ADMIN_IDS: set[int] = set()
 
 __all__ = [
     "DEFAULT_ADMIN_IDS",
@@ -40,6 +40,23 @@ def parse_admin_ids(raw: str | None = None) -> set[int]:
         if part.lstrip("-").isdigit():
             ids.add(int(part))
     return ids
+
+
+DEFAULT_USER_SETTINGS = {
+    "user_id": "",
+    "language": "uk",
+    "preferred_stores": [],
+    "preferred_category": "dairy",
+    "alerts_enabled": True,
+}
+
+
+def _clean_user_id(value: object) -> str:
+    """Нормалізувати user_id: порожні/службові значення не пишемо в БД."""
+    uid = str(value or "").strip()
+    if not uid or uid.lower() in {"none", "unknown", "null"}:
+        return ""
+    return uid
 
 
 class StatsStore:
@@ -111,12 +128,15 @@ class StatsStore:
     def touch(self, user: SimpleNamespace | None, event: str = "message") -> None:
         """Зарахувати активність користувача (наприклад, ``start`` чи ``app``)."""
         try:
+            uid = _clean_user_id(getattr(user, "id", None))
+            if not uid:
+                return
             db = self._get_db()
             if db is None:
                 return
             fields = self._user_fields(user)
             db.touch_user(
-                str(getattr(user, "id", "unknown")),
+                uid,
                 fields["username"],
                 fields["name"],
                 event,
@@ -133,10 +153,13 @@ class StatsStore:
     ) -> None:
         """Зарахувати подію для користувача, підтвердженого Telegram."""
         try:
+            uid = _clean_user_id(user_id)
+            if not uid:
+                return
             db = self._get_db()
             if db is None:
                 return
-            db.touch_user(str(user_id), username, name, event)
+            db.touch_user(uid, username, name, event)
         except Exception as exc:  # noqa: BLE001
             print(f"[db] Не вдалося записати подію {event}: {exc}", flush=True)
 
@@ -149,12 +172,15 @@ class StatsStore:
     ) -> None:
         """Зберегти геолокацію/адресу користувача."""
         try:
+            uid = _clean_user_id(getattr(user, "id", None))
+            if not uid:
+                return
             db = self._get_db()
             if db is None:
                 return
             fields = self._user_fields(user)
             db.set_location(
-                str(getattr(user, "id", "unknown")),
+                uid,
                 fields["username"],
                 fields["name"],
                 lat,
@@ -260,24 +286,35 @@ class StatsStore:
             return 0
 
     def get_user_settings(self, user_id: str) -> dict:
+        uid = _clean_user_id(user_id) or str(user_id or "").strip()
+        defaults = {**DEFAULT_USER_SETTINGS, "user_id": uid}
         db = self._get_db()
         if db is None:
-            return {"user_id": str(user_id or ""), "language": "uk", "preferred_stores": [], "preferred_category": "dairy", "alerts_enabled": True}
+            return defaults
         try:
             return db.get_user_settings(user_id)
         except Exception as exc:  # noqa: BLE001
             self._disable_db(exc)
-            return {"user_id": str(user_id or ""), "language": "uk", "preferred_stores": [], "preferred_category": "dairy", "alerts_enabled": True}
+            return defaults
 
     def set_user_settings(self, user_id: str, **kwargs) -> dict:
+        uid = _clean_user_id(user_id) or str(user_id or "").strip()
+        defaults = {
+            **DEFAULT_USER_SETTINGS,
+            "user_id": uid,
+            "language": kwargs.get("language", "uk"),
+            "preferred_stores": kwargs.get("preferred_stores", []),
+            "preferred_category": kwargs.get("preferred_category", "dairy"),
+            "alerts_enabled": kwargs.get("alerts_enabled", True),
+        }
         db = self._get_db()
         if db is None:
-            return {"user_id": str(user_id or ""), "language": "uk", "preferred_stores": [], "preferred_category": "dairy", "alerts_enabled": True}
+            return defaults
         try:
             return db.set_user_settings(user_id, **kwargs)
         except Exception as exc:  # noqa: BLE001
             self._disable_db(exc)
-            return {"user_id": str(user_id or ""), "language": kwargs.get("language", "uk"), "preferred_stores": kwargs.get("preferred_stores", []), "preferred_category": kwargs.get("preferred_category", "dairy"), "alerts_enabled": True}
+            return defaults
 
     def get_search_cache(self, cache_key: str) -> dict | None:
         db = self._get_db()

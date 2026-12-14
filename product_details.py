@@ -50,6 +50,18 @@ ALLOWED_HOSTS = {
 _LOCAL = threading.local()
 _CACHE: dict[str, tuple[float, dict]] = {}
 _CACHE_LOCK = threading.Lock()
+_HOST_SEMAPHORES: dict[str, threading.BoundedSemaphore] = {}
+_HOST_LOCK = threading.Lock()
+
+
+def _host_semaphore(url: str) -> threading.BoundedSemaphore:
+    host = (urlparse(url).hostname or "").lower() or "unknown"
+    with _HOST_LOCK:
+        sem = _HOST_SEMAPHORES.get(host)
+        if sem is None:
+            sem = threading.BoundedSemaphore(2)
+            _HOST_SEMAPHORES[host] = sem
+        return sem
 
 
 def _session() -> requests.Session:
@@ -112,6 +124,10 @@ def _fetch(url: str) -> str | None:
     owner = _store_for(url)
     if not owner:
         return None
+    sem = _host_semaphore(url)
+    acquired = sem.acquire(timeout=TIMEOUT[1])
+    if not acquired:
+        return None
     try:
         with _session().get(
             url, timeout=TIMEOUT, stream=True, allow_redirects=True
@@ -120,6 +136,12 @@ def _fetch(url: str) -> str | None:
                 return None
             # Після редіректу перевіряємо, що не вийшли за межі магазину.
             if not _store_for(str(response.url or "")):
+                return None
+            content_type = str(response.headers.get("Content-Type") or "").lower()
+            if content_type and not (
+                content_type.startswith("text/html")
+                or content_type.startswith("application/xhtml+xml")
+            ):
                 return None
             chunks: list[bytes] = []
             total = 0
@@ -151,6 +173,8 @@ def _fetch(url: str) -> str | None:
     except requests.RequestException as exc:
         print(f"[details] Не вдалося завантажити {url}: {exc}", flush=True)
         return None
+    finally:
+        sem.release()
 
 
 def _json_ld_product(soup: BeautifulSoup) -> dict:

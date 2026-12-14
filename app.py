@@ -20,10 +20,10 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
-from collections import defaultdict
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
 from price_finder import (
     ATB_SITE_FALLBACK_NOTE,
@@ -99,7 +99,7 @@ FEEDBACK_CATEGORIES = {
 FEEDBACK_WINDOW = 600  # секунд
 FEEDBACK_MAX = 10  # повідомлень з однієї адреси за вікно
 _feedback_lock = threading.Lock()
-_feedback_hits: dict[str, list[float]] = defaultdict(list)
+_feedback_hits: dict[str, list[float]] = {}
 
 # Час останнього «живого» пошуку. Фоновий прогрів кешу поступається
 # користувачам, щоб не забирати в них мережеві слоти.
@@ -111,12 +111,12 @@ USER_SEARCH_QUIET_SECONDS = 15.0
 def note_user_search() -> None:
     global _last_user_search_at
     with _user_search_lock:
-        _last_user_search_at = time.time()
+        _last_user_search_at = time.monotonic()
 
 
 def user_search_recent() -> bool:
     with _user_search_lock:
-        return time.time() - _last_user_search_at < USER_SEARCH_QUIET_SECONDS
+        return (time.monotonic() - _last_user_search_at) < USER_SEARCH_QUIET_SECONDS
 
 
 # Спільне сховище користувачів, подій і відгуків. Підключення ліниве:
@@ -138,27 +138,79 @@ def feedback_allowed(address: str) -> bool:
     now = time.time()
     key = address or "unknown"
     with _feedback_lock:
-        stamps = [stamp for stamp in _feedback_hits.get(key, []) if now - stamp < FEEDBACK_WINDOW]
+        # Періодичний GC: IP-ключі не мають накопичуватися безкінечно.
+        if len(_feedback_hits) > 5000:
+            stale = [
+                hit_key
+                for hit_key, hit_stamps in _feedback_hits.items()
+                if not hit_stamps or now - hit_stamps[-1] >= FEEDBACK_WINDOW
+            ]
+            for hit_key in stale:
+                _feedback_hits.pop(hit_key, None)
+            if len(_feedback_hits) > 5000:
+                _feedback_hits.clear()
+
+        stamps = [
+            stamp
+            for stamp in _feedback_hits.get(key, [])
+            if now - stamp < FEEDBACK_WINDOW
+        ]
         if len(stamps) >= FEEDBACK_MAX:
-            _feedback_hits[key] = stamps
+            if stamps:
+                _feedback_hits[key] = stamps
+            else:
+                _feedback_hits.pop(key, None)
             return False
         stamps.append(now)
         _feedback_hits[key] = stamps
         return True
 
 
+_bot_token_cache: str | None = None
+_bot_token_lock = threading.Lock()
+
+
 def _bot_token() -> str:
-    """Токен бота: змінна оточення або локальний bot_token.txt."""
-    token = (os.getenv("BOT_TOKEN") or "").strip()
-    if token:
+    """Токен бота: змінна оточення або локальний bot_token.txt (кешується)."""
+    global _bot_token_cache
+    if _bot_token_cache is not None:
+        return _bot_token_cache
+    with _bot_token_lock:
+        if _bot_token_cache is not None:
+            return _bot_token_cache
+        token = (os.getenv("BOT_TOKEN") or "").strip()
+        if not token:
+            token_file = Path(__file__).resolve().parent / "bot_token.txt"
+            try:
+                if token_file.exists():
+                    token = token_file.read_text(encoding="utf-8-sig").strip()
+            except OSError as exc:
+                print(f"[feedback] Не вдалося прочитати bot_token.txt: {exc}", flush=True)
+        _bot_token_cache = token
         return token
-    token_file = Path(__file__).resolve().parent / "bot_token.txt"
-    try:
-        if token_file.exists():
-            return token_file.read_text(encoding="utf-8-sig").strip()
-    except OSError as exc:
-        print(f"[feedback] Не вдалося прочитати bot_token.txt: {exc}", flush=True)
-    return ""
+
+
+def _deliver_admins(api_url: str, message: str, admins: set[int]) -> bool:
+    delivered = False
+    for admin_id in sorted(admins):
+        body = urlencode(
+            {
+                "chat_id": admin_id,
+                "text": message,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": "true",
+            }
+        ).encode("utf-8")
+        request = urllib.request.Request(api_url, data=body, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=4) as response:
+                if 200 <= response.status < 300:
+                    delivered = True
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+            print(f"[feedback] Не вдалося повідомити {admin_id}: {exc}", flush=True)
+    if not delivered:
+        print("[feedback] Повідомлення не доставлено жодному адміну", flush=True)
+    return delivered
 
 
 def notify_admins(
@@ -171,8 +223,8 @@ def notify_admins(
 ) -> tuple[bool, str]:
     """Надіслати відгук адміністраторам через Telegram Bot API.
 
-    Працює незалежно від того, як відкрито Mini App (кнопка, меню чи пряме
-    посилання), тому не покладається на ``Telegram.WebApp.sendData()``.
+    Відправка йде у фоні, щоб HTTP-відповідь користувачу не блокувалася,
+    якщо Telegram недоступний.
     """
     token = _bot_token()
     if not token:
@@ -195,24 +247,30 @@ def notify_admins(
         f"{html_lib.escape(text)}"
     )
     api_url = f"https://api.telegram.org/bot{token}/sendMessage"
-    delivered = False
-    for admin_id in sorted(admins):
-        body = urlencode(
-            {
-                "chat_id": admin_id,
-                "text": message,
-                "parse_mode": "HTML",
-                "disable_web_page_preview": "true",
-            }
-        ).encode("utf-8")
-        request = urllib.request.Request(api_url, data=body, method="POST")
-        try:
-            with urllib.request.urlopen(request, timeout=10) as response:
-                if 200 <= response.status < 300:
-                    delivered = True
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
-            print(f"[feedback] Не вдалося повідомити {admin_id}: {exc}", flush=True)
-    return (True, "") if delivered else (False, "delivery_failed")
+    threading.Thread(
+        target=_deliver_admins,
+        args=(api_url, message, admins),
+        daemon=True,
+        name="feedback-notify",
+    ).start()
+    return True, ""
+
+
+def _safe_url(value: object) -> str:
+    """Дозволяє лише http(s) URL з hostname (захист від javascript: XSS)."""
+    url = str(value or "").strip()
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return ""
+    host = (parts.hostname or "").strip()
+    if not host:
+        return ""
+    return url
 
 
 def _validated_identity(init_data: str) -> dict | None:
@@ -438,10 +496,7 @@ def mark_favorite_products(products: list[dict], user_id: str) -> None:
     """Позначити товари з пошуку/акцій, які вже є в обраному."""
     if not products or not user_id:
         return
-    meta = {
-        str(item.get("product_key") or ""): item
-        for item in FAVORITES.list(user_id, FAVORITE_LIMIT)
-    }
+    meta = FAVORITES.keys_meta(user_id)
     if not meta:
         return
     for product in products:
@@ -528,7 +583,8 @@ def render_card(product: dict) -> str:
     weight_html = f"<span class='weight'>{esc(weight)}</span>" if weight else ""
     meta_html = f'<div class="meta">{weight_html}</div>' if weight_html else ""
 
-    image = product.get("image") or ""
+    image = _safe_url(product.get("image") or "")
+    product_url = _safe_url(product.get("url") or "")
     if image:
         img_html = (
             f"<img src='{esc(image)}' alt='{esc(product['name'])}' loading='lazy' decoding='async' "
@@ -545,7 +601,7 @@ def render_card(product: dict) -> str:
         "store": product.get("store") or "",
         "price": product.get("price") or 0,
         "old_price": product.get("old_price"),
-        "url": product.get("url") or "",
+        "url": product_url,
     }
     share_button = (
         "<button class='share-btn' type='button' "
@@ -557,7 +613,7 @@ def render_card(product: dict) -> str:
     detail_payload = {
         "name": product.get("name") or "",
         "store": product.get("store") or "",
-        "url": product.get("url") or "",
+        "url": product_url,
         "image": image,
         "weight": weight,
         "price": product.get("price") or 0,
@@ -3172,11 +3228,15 @@ def render_page(
     box.appendChild(fallback);
   }}
 
+  function safeHttpUrl(url) {{
+    return /^https?:\/\//i.test(url || '') ? url : '';
+  }}
+
   function updateDetailExternal() {{
     if (!detailExternal) return;
     var product = detailState && detailState.product ? detailState.product : {{}};
     var data = detailState && detailState.data ? detailState.data : {{}};
-    var url = data.url || product.url || '';
+    var url = safeHttpUrl(data.url || product.url || '');
     if (url) {{
       detailExternal.href = url;
       detailExternal.hidden = false;
@@ -3381,10 +3441,12 @@ def render_page(
   }}
   if (detailExternal) {{
     detailExternal.addEventListener('click', function (e) {{
-      var href = detailExternal.getAttribute('href');
+      var href = safeHttpUrl(detailExternal.getAttribute('href') || '');
       if (tg && typeof tg.openLink === 'function' && href) {{
         e.preventDefault();
         tg.openLink(href);
+      }} else if (!href) {{
+        e.preventDefault();
       }}
     }});
   }}
