@@ -61,7 +61,7 @@ _CACHE_LOCK = threading.Lock()
 
 
 def _session() -> requests.Session:
-    """╨Ю╨┤╨╜╨░ ╤Б╨╡╤Б╤Ц╤П ╨╜╨░ ╨┐╨╛╤В╤Ц╨║ тАФ ╨┐╨╛╨▓╤В╨╛╤А╨╜╨╡ ╨▓╨╕╨║╨╛╤А╨╕╤Б╤В╨░╨╜╨╜╤П TCP-╨╖'╤Ф╨┤╨╜╨░╨╜╤М ╨┐╤А╨╕╤Б╨║╨╛╤А╤О╤Ф ╨┐╨╛╤И╤Г╨║."""
+    """Одна сесія на потік — повторне використання TCP-з'єднань прискорює пошук."""
     session = getattr(_LOCAL, "session", None)
     if session is None:
         session = requests.Session()
@@ -71,18 +71,18 @@ def _session() -> requests.Session:
 
 
 def _kyiv_day() -> str:
-    """╨Я╨╛╤В╨╛╤З╨╜╨░ ╨┤╨╛╨▒╨░ ╨╖╨░ ╨Ъ╨╕╤Ф╨▓╨╛╨╝ тАФ ╨╝╨╡╨╢╨░ ╨╢╨╕╤В╤В╤П ╨▓╤Б╤Ц╤Е ╨║╨╡╤И╤Ц╨▓."""
+    """Поточна доба за Києвом — межа життя всіх кешів."""
     now = datetime.now(timezone.utc)
     if ZoneInfo is not None:
         try:
             return now.astimezone(ZoneInfo("Europe/Kyiv")).date().isoformat()
-        except Exception:  # pragma: no cover тАФ Windows ╨▒╨╡╨╖ tzdata
+        except Exception:  # pragma: no cover — Windows без tzdata
             pass
     return now.date().isoformat()
 
 
 def _cached(key: tuple, producer: Callable[[], Any]) -> Any:
-    """╨Ъ╨╡╤И ╨╝╨╡╤В╨░╨┤╨░╨╜╨╕╤Е (╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╨╜╤П, ╨╝╤Ц╤Б╤В╨░, ╤Ж╤Ц╨╜╨╕) ╨┤╨╛ ╨║╨╕╤Ч╨▓╤Б╤М╨║╨╛╤Ч ╨┐╤Ц╨▓╨╜╨╛╤З╤Ц."""
+    """Кеш метаданих (відділення, міста, ціни) до київської півночі."""
     day = _kyiv_day()
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
@@ -194,7 +194,7 @@ ATB_SITE_WORKERS = 2
 
 
 ATB_SITE_FALLBACK_NOTE = (
-    "╨ж╤Ц╨╜╨░ ╤Ц╨╖ ╨╖╨░╤Б╤В╨╛╤Б╤Г╨╜╨║╤Г ╨Р╨в╨С тАФ ╨╜╨░ ╨┐╨╛╨╗╨╕╤Ж╤Ц ╨╝╨╛╨╢╨╡ ╨▒╤Г╤В╨╕ ╨▓╨╕╤Й╨╛╤О (╨┤╨╛ +10%)"
+    "Ціна із застосунку АТБ — на полиці може бути вищою (до +10%)"
 )
 
 
@@ -219,23 +219,23 @@ class Product:
     old_price: Optional[float] = None
     amount_kg: Optional[float] = None
     amount_l: Optional[float] = None
-    price_unit: str = "╤И╤В"
+    price_unit: str = "шт"
     sale_type: str = "packed"
-    form: str = "╤Б╨▓╤Ц╨╢╨╕╨╣"
+    form: str = "свіжий"
     image: str = ""
     on_sale: bool = False
-    sale_channel: str = "╨╛╨╜╨╗╨░╨╣╨╜"
-    # ╨Я╨╛╤П╤Б╨╜╨╡╨╜╨╜╤П ╨┐╤А╨╛ ╨┤╨╢╨╡╤А╨╡╨╗╨╛ ╤Ж╤Ц╨╜╨╕ (╨╜╨░╨┐╤А. ╤Ж╤Ц╨╜╨░ ╤Ц╨╖ ╨╖╨░╤Б╤В╨╛╤Б╤Г╨╜╨║╤Г ╨╝╨╡╤А╨╡╨╢╤Ц).
+    sale_channel: str = "онлайн"
+    # Пояснення про джерело ціни (напр. ціна із застосунку мережі).
     price_note: str = ""
 
     @property
     def unit_price(self) -> tuple[Optional[float], str]:
-        if self.price_unit == "╨║╨│" and self.amount_l is None:
-            return self.price, "╨│╤А╨╜/╨║╨│"
+        if self.price_unit == "кг" and self.amount_l is None:
+            return self.price, "грн/кг"
         if self.amount_l:
-            return self.price / self.amount_l, "╨│╤А╨╜/╨╗"
+            return self.price / self.amount_l, "грн/л"
         if self.amount_kg:
-            return self.price / self.amount_kg, "╨│╤А╨╜/╨║╨│"
+            return self.price / self.amount_kg, "грн/кг"
         return None, ""
 
     @property
@@ -266,7 +266,7 @@ def _request(method: str, url: str, **kwargs) -> requests.Response:
             return resp
         except requests.RequestException as exc:
             last_error = exc
-            # HTTP-╨┐╨╛╨╝╨╕╨╗╨║╨╕ (4xx) ╨┐╨╛╨▓╤В╨╛╤А╤О╨▓╨░╤В╨╕ ╨╝╨░╤А╨╜╨╛ тАФ ╨╗╨╕╤И╨╡ ╨╝╨╡╤А╨╡╨╢╨╡╨▓╤Ц ╨╖╨▒╨╛╤Ч
+            # HTTP-помилки (4xx) повторювати марно — лише мережеві збої
             if attempt == 0 and not isinstance(exc, requests.HTTPError):
                 time.sleep(0.25)
             elif isinstance(exc, requests.HTTPError):
@@ -283,7 +283,7 @@ def post(url: str, **kwargs) -> requests.Response:
 
 
 def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """╨Т╤Ц╨┤╤Б╤В╨░╨╜╤М ╨╝╤Ц╨╢ ╨║╨╛╨╛╤А╨┤╨╕╨╜╨░╤В╨░╨╝╨╕ ╤Г ╨║╤Ц╨╗╨╛╨╝╨╡╤В╤А╨░╤Е (╨│╨░╨▓╨╡╤А╤Б╨╕╨╜╤Г╤Б)."""
+    """Відстань між координатами у кілометрах (гаверсинус)."""
     radius = 6371.0
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dp = math.radians(lat2 - lat1)
@@ -293,7 +293,7 @@ def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 
 def _nearest_item(items: list[dict], lat: float, lon: float) -> dict | None:
-    """╨Ю╨┤╨╕╨╜ ╨╜╨░╨╣╨▒╨╗╨╕╨╢╤З╨╕╨╣ ╨╝╨░╨│╨░╨╖╨╕╨╜ ╨╖╤Ц ╤Б╨┐╨╕╤Б╨║╤Г ╨║╨╛╨╛╤А╨┤╨╕╨╜╨░╤В."""
+    """Один найближчий магазин зі списку координат."""
     if not items:
         return None
     nearest = min(items, key=lambda item: distance_km(lat, lon, item["latitude"], item["longitude"]))
@@ -305,180 +305,351 @@ def _nearest_item(items: list[dict], lat: float, lon: float) -> dict | None:
 
 
 AMOUNT_RE = re.compile(
-    r"(\d+(?:[.,]\d+)?)\s*(╨║╨│|kg|╨│|╨│╤А|g|╨╗|l|╨╝╨╗|ml)\b",
+
+    r"(\d+(?:[.,]\d+)?)\s*(кг|kg|г|гр|g|л|l|мл|ml)\b",
+
     re.IGNORECASE,
+
 )
+
 
 
 WEIGHT_WORDS = (
-    "╨▓╨░╨│╨╛╨▓╨╕╨╣", "╨▓╨░╨│╨╛╨▓╨░", "╨▓╨░╨│╨╛╨▓╨╡", "╨▓╨░╨│╨╛╨▓╤Ц", "╨╜╨░ ╨▓╨░╨│╤Г", "╨┐╨╛ ╨▓╨░╨╖╤Ц",
-    "╨▓╨╡╤Б╨╛╨▓╨╛╨╣", "╨▓╨╡╤Б╨╛╨▓╨░╤П", "╨▓╨╡╤Б╨╛╨▓╨╛╨╡", "╨╜╨░ ╤А╨░╨╖╨▓╨╡╤Б",
+
+    "ваговий", "вагова", "вагове", "вагові", "на вагу", "по вазі",
+
+    "весовой", "весовая", "весовое", "на развес",
+
 )
 
 
-PACKED_WORDS = ("╤Д╨░╤Б╨╛╨▓╨░╨╜╨╕╨╣", "╤Д╨░╤Б╨╛╨▓╨░╨╜╨░", "╤Д╨░╤Б╨╛╨▓╨░╨╜╨╡", "╤И╤В╤Г╤З╨╜╨╕╨╣", "╤И╤В╤Г╤З╨╜╨░", "╤И╤В")
+
+PACKED_WORDS = ("фасований", "фасована", "фасоване", "штучний", "штучна", "шт")
+
 
 
 FORM_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("╤Б╤Г╤И╨╡╨╜╨╕╨╣", ("╤Б╤Г╤И╨╡╨╜", "╤Б╤Г╤И╨╛╨╜", "╨▓'╤П╨╗╨╡╨╜", "╨▓╤П╨╗╨╡╨╜", "╨┤╨╡╨│╤Ц╨┤╤А╨░╤В", "╤Б╤Г╤Е╨╕╨╣", "╤Б╤Г╤Е╨░ ", "╤Б╤Г╤Е╨╡ ")),
-    ("╤Б╨╛╨╗╨╡╨╜╨╕╨╣", ("╤Б╨╛╨╗╨╛╨╜", "╨╖╨░╤Б╨╛╨╗", "╨▒╨╛╤З╨║╨╛╨▓", "╤А╨╛╨╖╤Б╤Ц╨╗", "╤А╨░╤Б╤Б╨╛╨╗")),
-    ("╨╝╨░╤А╨╕╨╜╨╛╨▓╨░╨╜╨╕╨╣", ("╨╝╨░╤А╨╕╨╜╨╛╨▓╨░╨╜", "╨┐╤Ц╨║╨░╨╜╤В", "posolsk", "╨┐╨╛╤Б╨╛╨╗╤М╤Б╨║")),
-    ("╨║╨╛╨╜╤Б╨╡╤А╨▓╨╛╨▓╨░╨╜╨╕╨╣", ("╨║╨╛╨╜╤Б╨╡╤А╨▓", "╤Б╤В╨╡╤А╨╕╨╗╤Ц╨╖", "╤Б╨║/╨▒", "╤Б╨║/╨▒╨░╨╜╨║", "╨╖/╨▒", "╤Г ╨▓╤Ц╨┤╤А╤Ц", "╤Г ╨▓╨╡╨┤╤А╤Ц", "╨┐╨╗/╨▓╤Ц╨┤╤А╨╛", "╨┐/╨▓╤Ц╨┤╤А╨╛")),
-    ("╨║╨▓╨░╤И╨╡╨╜╨╕╨╣", ("╨║╨▓╨░╤И╨╡╨╜", "ferment")),
-    ("╤И╨▓╨╕╨┤╨║╨╛╨╖╨░╨╝╨╛╤А╨╛╨╢╨╡╨╜╨╕╨╣", ("╤И╨▓╨╕╨┤╨║╨╛╨╖╨░╨╝╨╛╤А╨╛╨╢", "frozen", "╨╝╨╛╤А╨╛╨╢╨╡╨╜")),
-    ("╤Б╨▓╤Ц╨╢╨╕╨╣", ("╤Б╨▓╤Ц╨╢", "╤В╨╡╨┐╨╗╨╕╤З╨╜", "╤Б╨░╨╗╨░╤В╨╜", "╤Г╨║╤А╨░╤Ч╨╜╤Б╤М╨║", "╨│╤А╤Г╨╜╤В╨╛╨▓", "╤Б╨▓╤Ц╨╢╨╛")),
+
+    ("сушений", ("сушен", "сушон", "в'ялен", "вялен", "дегідрат", "сухий", "суха ", "сухе ")),
+
+    ("солений", ("солон", "засол", "бочков", "розсіл", "рассол")),
+
+    ("маринований", ("маринован", "пікант", "posolsk", "посольск")),
+
+    ("консервований", ("консерв", "стериліз", "ск/б", "ск/банк", "з/б", "у відрі", "у ведрі", "пл/відро", "п/відро")),
+
+    ("квашений", ("квашен", "ferment")),
+
+    ("швидкозаморожений", ("швидкозаморож", "frozen", "морожен")),
+
+    ("свіжий", ("свіж", "тепличн", "салатн", "українськ", "грунтов", "свіжо")),
+
 )
 
 
+
+
+
 def extract_weight(text: str) -> str:
+
     match = AMOUNT_RE.search(text or "")
+
     if not match:
+
         return ""
+
     value = match.group(1).replace(",", ".")
+
     unit = match.group(2).lower()
-    if unit in ("╨║╨│", "kg"):
-        return f"{value} ╨║╨│"
-    if unit in ("╨│", "╨│╤А", "g"):
-        return f"{value} ╨│"
-    if unit in ("╨╗", "l"):
-        return f"{value} ╨╗"
-    return f"{value} ╨╝╨╗"
+
+    if unit in ("кг", "kg"):
+
+        return f"{value} кг"
+
+    if unit in ("г", "гр", "g"):
+
+        return f"{value} г"
+
+    if unit in ("л", "l"):
+
+        return f"{value} л"
+
+    return f"{value} мл"
+
+
+
 
 
 def parse_amount(text: str) -> tuple[Optional[float], Optional[float]]:
+
     if not text:
+
         return None, None
+
     text = str(text).replace(",", ".").replace("\u00a0", " ").strip()
 
+
+
     kg: Optional[float] = None
+
     litres: Optional[float] = None
 
-    match = re.search(r"(\d+(?:\.\d+)?)\s*(╨║╨│|kg)\b", text, re.IGNORECASE)
+
+
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(кг|kg)\b", text, re.IGNORECASE)
+
     if match:
+
         kg = float(match.group(1))
+
     else:
-        match = re.search(r"(\d+(?:\.\d+)?)\s*(╨│|╨│╤А|g)\b", text, re.IGNORECASE)
+
+        match = re.search(r"(\d+(?:\.\d+)?)\s*(г|гр|g)\b", text, re.IGNORECASE)
+
         if match:
+
             kg = float(match.group(1)) / 1000.0
 
-    match = re.search(r"(\d+(?:\.\d+)?)\s*(╨╗|l)\b", text, re.IGNORECASE)
+
+
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(л|l)\b", text, re.IGNORECASE)
+
     if match:
+
         litres = float(match.group(1))
+
     else:
-        match = re.search(r"(\d+(?:\.\d+)?)\s*(╨╝╨╗|ml)\b", text, re.IGNORECASE)
+
+        match = re.search(r"(\d+(?:\.\d+)?)\s*(мл|ml)\b", text, re.IGNORECASE)
+
         if match:
+
             litres = float(match.group(1)) / 1000.0
+
+
 
     return kg, litres
 
 
+
+
+
 def detect_form(text: str) -> str:
+
     lowered = " " + str(text or "").lower().replace("\u00a0", " ") + " "
+
     for label, words in FORM_RULES:
+
         if any(word in lowered for word in words):
+
             return label
-    return "╤Б╨▓╤Ц╨╢╨╕╨╣"
+
+    return "свіжий"
+
+
+
 
 
 def detect_sale_type(
+
     name: str,
+
     url: str = "",
+
     *,
+
     explicit_weighted: Optional[bool] = None,
-    price_unit: str = "╤И╤В",
+
+    price_unit: str = "шт",
+
     amount_kg: Optional[float] = None,
+
     weight_text: str = "",
+
 ) -> str:
+
     if explicit_weighted is True:
+
         return "weighted"
-    if price_unit == "╨║╨│":
+
+    if price_unit == "кг":
+
         return "weighted"
+
     haystack = f"{name} {url} {weight_text}".lower()
+
     if any(word in haystack for word in WEIGHT_WORDS):
+
         return "weighted"
+
     if re.search(r"\b1[-\s]?gat\b|\b1gat\b|\b1-gatunok\b", haystack):
+
         return "weighted"
+
     if explicit_weighted is False:
+
         return "piece" if amount_kg is None else "packed"
-    if re.search(r"[-┬л\s]1[-\s]?╨│╨░╤В(╤Г╨╜╨╛╨║)?\b|\b1-╨╣\s+╨│╨░╤В", haystack):
+
+    if re.search(r"[-«\s]1[-\s]?гат(унок)?\b|\b1-й\s+гат", haystack):
+
         return "weighted"
+
     if any(word in haystack for word in PACKED_WORDS):
+
         return "packed"
+
     if amount_kg is None and not weight_text:
+
         return "piece"
+
     return "packed"
 
 
+
+
+
 def make_product(
+
     store: str,
+
     name: str,
+
     price,
+
     url: str,
+
     weight: str = "",
+
     old_price=None,
+
     *,
-    price_unit: str = "╤И╤В",
+
+    price_unit: str = "шт",
+
     explicit_weighted: Optional[bool] = None,
+
     form: Optional[str] = None,
+
     image: str = "",
+
     on_sale: bool = False,
-    sale_channel: str = "╨╛╨╜╨╗╨░╨╣╨╜",
+
+    sale_channel: str = "онлайн",
+
 ) -> Optional[Product]:
+
     try:
+
         price_f = float(price)
+
     except (TypeError, ValueError):
-        return None
-    if price_f <= 0:
+
         return None
 
+    if price_f <= 0:
+
+        return None
+
+
+
     clean_name = " ".join(str(name).split())
+
     weight_text = str(weight or "").strip()
+
     if weight_text == clean_name:
-        # ╨Ф╨╡╤П╨║╤Ц API ╨╜╨╡ ╨╝╨░╤О╤В╤М ╨╛╨║╤А╨╡╨╝╨╛╨│╨╛ ╨┐╨╛╨╗╤П ╨▓╨░╨│╨╕ ╨╣ ╨┐╨╡╤А╨╡╨┤╨░╤О╤В╤М ╨╜╨░╨╖╨▓╤Г ╤В╨╛╨▓╨░╤А╤Г.
-        # ╨в╨╛╨┤╤Ц ╨▓╨░╨│╤Г ╨▒╨╡╤А╨╡╨╝╨╛ ╨╖ ╨╜╨░╨╖╨▓╨╕, ╨░╨╗╨╡ ╨╜╤Ц╨║╨╛╨╗╨╕ ╨╜╨╡ ╨┤╤Г╨▒╨╗╤О╤Ф╨╝╨╛ ╤Б╨░╨╝╤Г ╨╜╨░╨╖╨▓╤Г.
+
+        # Деякі API не мають окремого поля ваги й передають назву товару.
+
+        # Тоді вагу беремо з назви, але ніколи не дублюємо саму назву.
+
         weight_text = extract_weight(clean_name)
+
     elif not weight_text or len(weight_text) > 20:
+
         weight_text = extract_weight(clean_name) or weight_text
+
+
 
     kg, litres = parse_amount(weight_text or clean_name)
 
+
+
     old_f: Optional[float] = None
+
     try:
+
         if old_price is not None:
+
             old_f = float(old_price)
+
             if old_f <= price_f:
+
                 old_f = None
+
     except (TypeError, ValueError):
+
         old_f = None
 
+
+
     sale_type = detect_sale_type(
+
         clean_name,
+
         url,
+
         explicit_weighted=explicit_weighted,
+
         price_unit=price_unit,
+
         amount_kg=kg,
+
         weight_text=weight_text,
+
     )
+
     if sale_type == "weighted":
-        price_unit = "╨║╨│"
-    effective_unit = "╨║╨│" if price_unit == "╨║╨│" else "╤И╤В"
+
+        price_unit = "кг"
+
+    effective_unit = "кг" if price_unit == "кг" else "шт"
+
+
 
     return Product(
+
         store=store,
+
         name=clean_name,
+
         price=price_f,
+
         url=url,
+
         weight=weight_text,
+
         old_price=old_f,
+
         amount_kg=kg,
+
         amount_l=litres,
+
         price_unit=effective_unit,
+
         sale_type=sale_type,
+
         form=form or detect_form(clean_name),
+
         image=str(image or "").strip(),
+
         on_sale=bool(on_sale or old_f is not None),
-        sale_channel=sale_channel or "╨╛╨╜╨╗╨░╨╣╨╜",
+
+        sale_channel=sale_channel or "онлайн",
+
     )
+
+
+
 
 
 def _chunks(items: list[Any], size: int) -> list[list[Any]]:
@@ -496,7 +667,7 @@ def _to_float(value) -> Optional[float]:
 
 
 class StorePartialError(Exception):
-    """╨Ь╨╡╤А╨╡╨╢╨░ ╨▓╤Ц╨┤╨┤╨░╨╗╨░ ╨╗╨╕╤И╨╡ ╤З╨░╤Б╤В╨╕╨╜╤Г ╤В╨╛╨▓╨░╤А╤Ц╨▓; ╤А╨╡╤И╤В╤Г ╨╖╨░╨▓╨░╨╜╤В╨░╨╢╨╕╤В╨╕ ╨╜╨╡ ╨▓╨┤╨░╨╗╨╛╤Б╤П."""
+    """Мережа віддала лише частину товарів; решту завантажити не вдалося."""
 
     def __init__(self, products: list[Product], message: str):
         super().__init__(message)
