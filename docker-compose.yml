@@ -1,0 +1,44 @@
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PORT: "8000"
+      BOT_TOKEN: "${BOT_TOKEN:-}"
+      WEBAPP_URL: "${WEBAPP_URL:-}"
+      ADMIN_IDS: "${ADMIN_IDS:-}"
+      DATABASE_URL: "${DATABASE_URL:-}"
+      SQLITE_PATH: "/data/eda.db"
+    volumes:
+      - app-data:/data
+    command: ["python", "app.py", "--no-browser", "--host", "0.0.0.0"]
+
+  bot:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - web
+    environment:
+      PYTHONUNBUFFERED: "1"
+      BOT_TOKEN: "${BOT_TOKEN:-}"
+      WEBAPP_URL: "${WEBAPP_URL:-}"
+      ADMIN_IDS: "${ADMIN_IDS:-}"
+      DATABASE_URL: "${DATABASE_URL:-}"
+      SQLITE_PATH: "/data/eda.db"
+      HISTORY_ENABLED: "${HISTORY_ENABLED:-1}"
+      HISTORY_INTERVAL_HOURS: "${HISTORY_INTERVAL_HOURS:-6}"
+      HISTORY_INITIAL_DELAY_SECONDS: "${HISTORY_INITIAL_DELAY_SECONDS:-90}"
+      HISTORY_QUERIES: "${HISTORY_QUERIES:-}"
+      ALERTS_ENABLED: "${ALERTS_ENABLED:-1}"
+      ALERTS_INTERVAL_HOURS: "${ALERTS_INTERVAL_HOURS:-1}"
+      ALERTS_INITIAL_DELAY_SECONDS: "${ALERTS_INITIAL_DELAY_SECONDS:-60}"
+      ALERTS_MAX_PER_RUN: "${ALERTS_MAX_PER_RUN:-200}"
+    volumes:
+      - app-data:/data
+    command: ["python", "bot.py"]
+
+volumes:
+  app-data:

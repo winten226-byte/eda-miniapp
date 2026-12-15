@@ -4,16 +4,59 @@
 
 ## Структура
 
-- `app.py` — веб-сервер Mini App та HTML-інтерфейс (чотири вкладки внизу: «Пошук» / «Акції» / «Обране» / «Відгук», кнопка «Шукати біля мене», скринька для відгуків).
-- `price_finder.py` — парсери магазинів, кеш, сортування, категорії акцій, пошук найближчих магазинів Сільпо, АТБ, Варуса й Новуса.
-- `bot.py` — запуск бота, читання змінних оточення, токена й URL.
-- `bot_handlers.py` — команди бота, кнопка відгуку та адмінська статистика.
-- `storage.py` — спільний шар бази даних (PostgreSQL або SQLite), схема, аналітика, імпорт старого `stats.json`.
-- `stats_store.py` — зручний фасад над базою для бота й веб-сервера.
-- `price_history.py` — фонові знімки цін, статистика та підказки «купувати зараз / зачекати».
-- `favorites.py` — обране, умови сповіщень і фоновий цикл повідомлень про зниження ціни.
-- `telegram_auth.py` — перевірка підпису `Telegram.WebApp.initData`.
+Код рознесено по пакетах за відповідальністю. Кореневі модулі
+`app.py`, `bot.py`, `bot_handlers.py`, `storage.py` і `price_finder.py`
+лишаються тонкими сумісними facade-ами: старі імена, точки входу
+(`python app.py`, `python bot.py`) і публічні функції не змінилися.
 
+### Mini App
+
+- `app.py` — сумісний entrypoint; реекспортує імена з пакета `app/`.
+- `app/routes.py` — HTTP-обробник і API (`/api/search`, `/api/favorites`,
+  `/api/settings`, `/api/feedback`, `/api/product/details`, `/api/history`).
+- `app/web_page.py` — головний HTML-шаблон і композиція сторінки.
+- `app/web_components.py` — картки, фільтри, бейджі історії цін.
+- `app/services_favorites.py`, `app/services_notifications.py` — обране для
+  карток і фонова доставка відгуків адміністраторам.
+- `app/auth.py` — токен бота, перевірка `initData` і безпечні URL.
+- `app/state.py` — спільний стан процесу, ліміти відгуків і пошуку.
+- `app/constants.py`, `app/utils.py`, `app/server.py` — константи, helperи,
+  запуск сервера й прогрів кешу.
+
+### Telegram-бот
+
+- `bot.py` — сумісний entrypoint (`python bot.py`).
+- `bot_handlers.py` — сумісний facade обробників.
+- `bot/handlers.py` — команди, callback-запити й inline-пошук.
+- `bot/main.py` — токен, URL Mini App і фонові цикли.
+- `bot/keyboards.py`, `bot/formatting.py`, `bot/states.py`,
+  `bot/constants.py`, `bot/paths.py` — клавіатури, форматування, FSM,
+  тексти й шляхи до локальних файлів.
+
+### Пошук, дані й сервіси
+
+- `price_finder.py` — facade over `stores/`: пошук, нормалізація, локація,
+  кеш і категорії акцій.
+- `stores/` — адаптери Сільпо, АТБ, Варус, Новус, Траш і Велмарт,
+  спільне ядро, реєстр і оркестрація пошуку.
+- `storage.py` — сумісний facade; `storage/` — доменні міксини `Database`
+  (користувачі, статистика, відгуки, історія, обране, налаштування,
+  реферали, кеш пошуку, legacy-імпорт).
+- `stats_store.py` — фасад над базою для бота й веб-сервера.
+- `price_history.py` — знімки цін, статистика та підказки.
+- `favorites.py` — обране й сповіщення про зниження ціни.
+- `product_details.py` — дозавантаження картки товару з захистом від SSRF.
+- `query_normalize.py`, `search_cache.py`, `telegram_auth.py` —
+  нормалізація запитів, денний кеш і перевірка підпису `initData`.
+- `config.py` — єдина точка читання змінних оточення.
+- `logging_config.py` — спільний INFO/WARNING/ERROR-логер із маскуванням
+  `BOT_TOKEN`, `DATABASE_URL` і токенів у Bot API URL.
+
+### Інше
+
+- `tests/` — локальні тести кешу, нормалізації, обраного й історії.
+- `Dockerfile`, `docker-compose.yml`, `.dockerignore` — контейнерний запуск
+  web і bot зі спільним томом для SQLite.
 - `assets/start.png` — зображення для `/start`.
 - `render.yaml` — готовий Blueprint для Render (web + worker).
 
@@ -26,6 +69,17 @@ python app.py
 python bot.py
 ```
 
+`python app.py --no-browser` запускає тільки веб-сервер без відкриття браузера.
+Перший запуск створює локальну `eda.db` поруч із кодом (можна перевизначити
+через `SQLITE_PATH`).
+
+Тести запускаються окремо й не звертаються до магазинів:
+
+```bat
+pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
 Локально бот візьме HTTPS-посилання з `tunnel_url.txt` (якщо немає `WEBAPP_URL`).
 Токен можна задати двома способами:
 
@@ -34,13 +88,39 @@ python bot.py
 
 Файли `tunnel_url.txt`, `webapp_url.txt`, `bot_token.txt` і `stats.json` до репозиторію не потраплять.
 
+### Запуск через Docker
+
+Один образ використовується для web і bot; розрізняються лише команди.
+
+```bat
+docker compose up --build
+```
+
+Web буде доступний на `http://localhost:8000`. Щоб бот бачив Mini App,
+задайте `WEBAPP_URL` (або `BOT_TOKEN` тощо) у `.env` поруч із
+`docker-compose.yml`:
+
+```dotenv
+BOT_TOKEN=123456:..."
+WEBAPP_URL=https://your-domain.lhr.life
+ADMIN_IDS=123456789
+# DATABASE_URL=postgresql://user:password@host/db?sslmode=require
+```
+
+Без `DATABASE_URL` обидва контейнери працюють з однією SQLite-базою в томі
+`app-data` (`/data/eda.db`). Для production рекомендується спільний
+PostgreSQL. Зупинити все: `docker compose down`.
+
+> У `.dockerignore` виключені локальні секрети, `*.db` і `stats.json`, щоб
+> випадково не потрапити в образ.
+
 Змінні оточення:
 
 | Змінна | Де потрібна | Що це |
 |---|---|---|
 | `BOT_TOKEN` | бот | токен від @BotFather (обов'язково) |
 | `WEBAPP_URL` | бот | HTTPS-посилання на веб-сервіс (на Render підставляється автоматично) |
-| `ADMIN_IDS` | бот і web | Telegram ID адміністраторів через кому — доступ до `/stats`, `/feedbacks`, `/history` і відгуків; ID `1591310608` уже в коді |
+| `ADMIN_IDS` | бот і web | Telegram ID адміністраторів через кому — доступ до `/stats`, `/feedbacks`, `/history` і відгуків; без змінної адміністраторів немає |
 | `DATABASE_URL` | бот і web | PostgreSQL для спільних даних (рекомендовано; безкоштовний Neon) |
 | `SQLITE_PATH` | бот і web | шлях до локальної SQLite (типово `eda.db`) |
 | `STATS_FILE` | бот і web | старий `stats.json` для одноразового автоімпорту |
@@ -76,7 +156,7 @@ python bot.py
 - профіль кожного користувача (ID, username, час першого й останнього звернення, лічильники дій, координати й адреса);
 - самі відгуки з категорією, текстом, часом і позначкою «перевірено Telegram».
 
-Команди для адміністраторів (ID з `ADMIN_IDS`; `1591310608` додано за замовчуванням):
+Команди для адміністраторів (ID задаються через `ADMIN_IDS`):
 
 - `/stats` — короткий звіт і останні користувачі;
 - `/feedbacks` — 10 останніх відгуків, кнопки «⬅️ Новіші» / «Старіші ➡️» листують назад. Також можна `/feedbacks 2`;
@@ -128,8 +208,8 @@ Neon «засинає» після кількох хвилин простою й
   залежить від `Telegram.WebApp.sendData()`.
 
 > Для надсилання відгуків веб-сервіс теж потребує змінних `BOT_TOKEN` і
-> `ADMIN_IDS` (див. `render.yaml`). Якщо `ADMIN_IDS` не задано, використовується
-> адміністратор за замовчуванням із `stats_store.py`.
+> `ADMIN_IDS` (див. `render.yaml`). Без `ADMIN_IDS` відгук зберігається в БД,
+> але нікому не надсилається; адміністраторів за замовчуванням немає.
 >
 > Mini App передає `Telegram.WebApp.initData` у заголовку
 > `X-Telegram-Init-Data`. Сервер перевіряє підпис HMAC-SHA-256, тому ім'я та
@@ -325,12 +405,12 @@ Worker бота періодично (типово кожні 6 годин) зб
 - Результати пошуку кешуються до 00:00 за Києвом і зберігаються в БД, тому
   переживають перезапуск сервісу; кеш метаданих (відділення, міста) живе в
   пам'яті до кінця київської доби.
-- Ключі `ATB_MS_*` / `VARUS_MS_*` у `price_finder.py` — публічні ключі frontend API
+- Ключі `ATB_MS_*` / `VARUS_MS_*` у `stores/core.py` — публічні ключі frontend API
   магазинів, не токени бота.
 
 ## Кастомна картинка `/start`
 
-Замініть `assets/start.png` або задайте в `bot_handlers.py`:
+Замініть `assets/start.png` або задайте в `bot/constants.py`:
 
 ```python
 START_IMAGE_URL = "https://example.com/start.jpg"
