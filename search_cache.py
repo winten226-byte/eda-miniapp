@@ -17,6 +17,10 @@ import zlib
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from logging_config import get_logger
+
+LOG = get_logger(__name__)
+
 try:  # На Linux/Render працює штатно; на Windows потрібен пакет tzdata.
     from zoneinfo import ZoneInfo
 
@@ -57,7 +61,7 @@ def _db() -> Any | None:
         try:
             return _DB_PROVIDER()
         except Exception as exc:  # noqa: BLE001 — кеш не має ламати пошук
-            LOG.warning(f"[search-cache] БД недоступна: {exc}")
+            LOG.error(f"[search-cache] БД недоступна: {exc}")
             return None
 
     global _FALLBACK_DB
@@ -280,6 +284,4 @@ _CACHE = SearchCache()
 def get_search_cache() -> SearchCache:
     return _CACHE
 
-from logging_config import get_logger
 
-LOG = get_logger(__name__)

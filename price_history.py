@@ -29,6 +29,9 @@ from urllib.parse import urlsplit, urlunsplit
 from price_finder import find_products, is_relevant
 from storage import Database
 
+LOG = get_logger(__name__)
+
+
 # Популярні запити, за якими збираємо історію. Список навмисно короткий:
 # кожен запит — це паралельний похід у 6 магазинів.
 TRACKED_QUERIES: tuple[str, ...] = (
@@ -282,7 +285,7 @@ class PriceHistory:
                 return db
             except Exception as exc:  # noqa: BLE001 — бот не має падати через БД
                 self._failed_at = time.time()
-                LOG.warning(f"[history] Сховище недоступне: {exc}")
+                LOG.error(f"[history] Сховище недоступне: {exc}")
                 return None
 
     def record_rows(
@@ -530,4 +533,3 @@ def main() -> None:
 if __name__ == "__main__":
     main()
 
-LOG = get_logger(__name__)

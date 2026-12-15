@@ -24,6 +24,9 @@ from typing import Any, Callable
 from price_history import product_row
 from storage import Database
 
+LOG = get_logger(__name__)
+
+
 # Режими сповіщень.
 ALERT_MODES = {
     "any": "будь-яке зниження",
@@ -134,7 +137,7 @@ class FavoriteStore:
                 return db
             except Exception as exc:  # noqa: BLE001 — бот не має падати через БД
                 self._failed_at = time.time()
-                LOG.warning(f"[favorites] Сховище недоступне: {exc}")
+                LOG.error(f"[favorites] Сховище недоступне: {exc}")
                 return None
 
     def add(
@@ -558,4 +561,3 @@ async def alerts_loop(
             LOG.warning(f"[alerts] Помилка циклу: {exc}")
         await asyncio.sleep(interval * 3600)
 
-LOG = get_logger(__name__)

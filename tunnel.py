@@ -16,6 +16,10 @@ import sys
 import threading
 from http.server import ThreadingHTTPServer
 
+from logging_config import get_logger
+
+LOG = get_logger(__name__)
+
 import app
 
 PORT = 8000
@@ -109,6 +113,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-from logging_config import get_logger
 
-LOG = get_logger(__name__)

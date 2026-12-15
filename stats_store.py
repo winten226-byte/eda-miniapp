@@ -11,6 +11,11 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import config
+from logging_config import get_logger
+
+LOG = get_logger(__name__)
+
 from storage import Database, EVENT_COUNTERS, iso_now, parse_iso, utcnow
 
 HERE = Path(__file__).resolve().parent
@@ -99,7 +104,7 @@ class StatsStore:
                 return db
             except Exception as exc:  # noqa: BLE001 — бот не має падати через БД
                 self._failed_at = time.time()
-                LOG.warning(f"[db] Сховище недоступне: {exc}")
+                LOG.error(f"[db] Сховище недоступне: {exc}")
                 return None
 
     def get_db(self) -> Database | None:
@@ -365,8 +370,4 @@ class StatsStore:
             self._disable_db(exc)
             return []
 
-import config
-from logging_config import get_logger
-
-LOG = get_logger(__name__)
 

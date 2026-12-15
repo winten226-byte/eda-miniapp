@@ -18,6 +18,10 @@ from urllib.parse import urlparse
 import requests
 from bs4 import BeautifulSoup
 
+from logging_config import get_logger
+
+LOG = get_logger(__name__)
+
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -411,6 +415,4 @@ def get_product_details(raw_url: str) -> dict:
     _cache_set(url, details)
     return dict(details)
 
-from logging_config import get_logger
 
-LOG = get_logger(__name__)

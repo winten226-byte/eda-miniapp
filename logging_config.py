@@ -57,6 +57,13 @@ def configure_logging(level: int = logging.INFO) -> None:
     global _CONFIGURED
     if _CONFIGURED:
         return
+    # На Windows консоль часто cp1251: Ukrainian messages otherwise crash
+    # the logging handler. UTF-8 is safe for CLI JSON output as well.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, OSError):
+            pass
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(logging.Formatter(LOG_FORMAT))
     handler.addFilter(SecretRedactingFilter())
