@@ -13,7 +13,7 @@ LOG = get_logger(__name__)
 
 
 def _velmart_meta(ids: list[Any]) -> dict[str, dict]:
-    """╨Ч╨╛╨▒╤А╨░╨╢╨╡╨╜╨╜╤П ╨Т╨╡╨╗╨╝╨░╤А╤В╨░ ╤Ф ╨╗╨╕╤И╨╡ ╤Г WP REST (acf.external_image_url)."""
+    """Зображення Велмарта є лише у WP REST (acf.external_image_url)."""
     clean_ids = [str(i) for i in ids if i]
     if not clean_ids:
         return {}
@@ -31,7 +31,7 @@ def _velmart_meta(ids: list[Any]) -> dict[str, dict]:
                 timeout=8,
             )
             data = resp.json()
-        except Exception:  # noqa: BLE001 тАФ ╨▒╨╡╨╖ ╨╖╨╛╨▒╤А╨░╨╢╨╡╨╜╨╜╤П ╤В╨╛╨▓╨░╤А ╤Г╤Б╨╡ ╨╛╨┤╨╜╨╛ ╨┐╨╛╨║╨░╨╢╨╡╨╝╨╛
+        except Exception:  # noqa: BLE001 — без зображення товар усе одно покажемо
             return []
         return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
 
@@ -66,8 +66,8 @@ def search_velmart(query: str, limit: int, location: dict | None = None) -> list
         else []
     )
 
-    # X-WP-Total тАФ ╤В╨╛╤З╨╜╨░ ╨║╤Ц╨╗╤М╨║╤Ц╤Б╤В╤М ╤В╨╛╨▓╨░╤А╤Ц╨▓ ╨╖╨░ ╨╖╨░╨┐╨╕╤В╨╛╨╝, ╤В╨╛╨╢ ╨╜╨╡ ╨╖╨░╨╗╨╡╨╢╨╕╨╝╨╛ ╨▓╤Ц╨┤
-    # ╤В╨╛╨│╨╛, ╤З╨╕ ╤Б╤В╨╛╤А╤Ц╨╜╨║╨░ ╨▓╨╕╨╣╤И╨╗╨░ ╨║╨╛╤А╨╛╤В╤И╨╛╤О ╨╖╨░ per_page.
+    # X-WP-Total — точна кількість товарів за запитом, тож не залежимо від
+    # того, чи сторінка вийшла коротшою за per_page.
     total: Optional[int] = None
     try:
         total_header = first.headers.get("X-WP-Total")
@@ -92,7 +92,7 @@ def search_velmart(query: str, limit: int, location: dict | None = None) -> list
                 page = futures[future]
                 try:
                     responses[page] = future.result()
-                except Exception:  # noqa: BLE001 тАФ ╨┐╤А╨╛╨┐╤Г╤Б╨║╨░╤Ф╨╝╨╛ ╨╗╨╕╤И╨╡ ╤Ж╤О ╤Б╤В╨╛╤А╤Ц╨╜╨║╤Г
+                except Exception:  # noqa: BLE001 — пропускаємо лише цю сторінку
                     responses[page] = None
         for page in pages:
             resp = responses.get(page)
@@ -122,7 +122,7 @@ def search_velmart(query: str, limit: int, location: dict | None = None) -> list
             image = images[0].get("src") or ""
 
         product = make_product(
-            "╨Т╨╡╨╗╨╝╨░╤А╤В",
+            "Велмарт",
             item.get("name", ""),
             float(prices["price"]) / divisor,
             item.get("permalink", ""),

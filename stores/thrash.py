@@ -53,7 +53,7 @@ def search_thrash(query: str, limit: int, location: dict | None = None) -> list[
                 continue
             seen.add(key)
             product = make_product(
-                "╨в╤А╨░╤И",
+                "Траш",
                 item.get("title", ""),
                 item.get("price"),
                 f"https://thrash.ua/{item.get('slug', '')}",

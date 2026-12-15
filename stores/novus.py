@@ -26,10 +26,10 @@ LOG = get_logger(__name__)
 
 
 def _novus_gql_total(query: str) -> Optional[int]:
-    """╨и╨▓╨╕╨┤╨║╨╛ ╨┤╤Ц╨╖╨╜╨░╤Ф╨╝╨╛╤Б╤М ╨╖╨░╨│╨░╨╗╤М╨╜╤Г ╨║╤Ц╨╗╤М╨║╤Ц╤Б╤В╤М ╤В╨╛╨▓╨░╤А╤Ц╨▓ ╤З╨╡╤А╨╡╨╖ GraphQL.
+    """Швидко дізнаємось загальну кількість товарів через GraphQL.
 
-    GraphQL ╨┐╨╛╨▓╨╡╤А╤В╨░╤Ф ╤Ц╨╜╤И╤Ц (╨╖╨░╤Б╤В╨░╤А╤Ц╨╗╤Ц) ╤Д╤Ц╨╜╨░╨╗╤М╨╜╤Ц ╤Ж╤Ц╨╜╨╕, ╤В╨╛╨╝╤Г ╨▒╨╡╤А╨╡╨╝╨╛ ╨╖╨▓╤Ц╨┤╤В╨╕ ╨╗╨╕╤И╨╡
-    ╨╗╤Ц╤З╨╕╨╗╤М╨╜╨╕╨║, ╨░ ╤Ж╤Ц╨╜╨╕ тАФ ╨╖╤Ц ╨╖╨▓╨╕╤З╨░╨╣╨╜╨╛╤Ч ╤Б╤В╨╛╤А╤Ц╨╜╨║╨╕ ╨┐╨╛╤И╤Г╨║╤Г.
+    GraphQL повертає інші (застарілі) фінальні ціни, тому беремо звідти лише
+    лічильник, а ціни — зі звичайної сторінки пошуку.
     """
     gql = "{products(search:%s,pageSize:1){total_count}}" % json.dumps(
         query, ensure_ascii=False
@@ -49,7 +49,7 @@ def _novus_gql_total(query: str) -> Optional[int]:
         total = (payload.get("products") or {}).get("total_count")
         if isinstance(total, int) and total >= 0:
             return total
-    except Exception:  # noqa: BLE001 тАФ ╨▒╨╡╨╖ ╨╗╤Ц╤З╨╕╨╗╤М╨╜╨╕╨║╨░ ╨┐╤А╨░╤Ж╤О╤Ф ╤Б╤В╨░╤А╨╕╨╣ ╤И╨╗╤П╤Е
+    except Exception:  # noqa: BLE001 — без лічильника працює старий шлях
         return None
     return None
 
@@ -58,7 +58,7 @@ def _novus_fetch_page(query: str, page: int, shop_id: str):
     params = {"q": query, "product_list_limit": NOVUS_PAGE_SIZE}
     if page > 1:
         params["p"] = str(page)
-    # ╨Ь╨░╨│╨░╨╖╨╕╨╜ ╤Б╨░╨╣╤В ╨▒╨╡╤А╨╡ ╨╖ cookie novus_shop тАФ ╤Ж╤Ц╨╜╨╕/╨╜╨░╤П╨▓╨╜╤Ц╤Б╤В╤М ╨╖╨░╨╗╨╡╨╢╨░╤В╤М ╨▓╤Ц╨┤ ╨╜╤М╨╛╨│╨╛.
+    # Магазин сайт бере з cookie novus_shop — ціни/наявність залежать від нього.
     cookies = {"novus_shop": shop_id} if shop_id else None
     resp = get(
         NOVUS_SEARCH_URL,
@@ -75,7 +75,7 @@ def _novus_total(soup) -> Optional[int]:
     if amount is None:
         return None
     text = amount.get_text(" ", strip=True)
-    match = re.search(r"\b╨╖\s+(\d+)", text) or re.search(r"(\d+)\s+╨╡╨╗╨╡╨╝╨╡╨╜╤В", text)
+    match = re.search(r"\bз\s+(\d+)", text) or re.search(r"(\d+)\s+елемент", text)
     if match:
         return int(match.group(1))
     return None
@@ -99,7 +99,7 @@ def _novus_parse_products(soup, limit: int) -> list[Product]:
         if img_el:
             image = img_el.get("src") or img_el.get("data-src") or img_el.get("data-original") or ""
         product = make_product(
-            "╨Э╨╛╨▓╤Г╤Б",
+            "Новус",
             name,
             price_el.get("data-price-amount"),
             link_el.get("href", ""),
@@ -125,7 +125,7 @@ def _novus_fetch_pages(
             page = futures[future]
             try:
                 soups[page] = future.result()
-            except Exception:  # noqa: BLE001 тАФ ╨┐╤А╨╛╨┐╤Г╤Б╨║╨░╤Ф╨╝╨╛ ╨╗╨╕╤И╨╡ ╤Ж╤О ╤Б╤В╨╛╤А╤Ц╨╜╨║╤Г
+            except Exception:  # noqa: BLE001 — пропускаємо лише цю сторінку
                 soups[page] = None
     return soups
 
@@ -144,7 +144,7 @@ def search_novus(query: str, limit: int, location: dict | None = None) -> list[P
     if total is not None:
         page_count = max(1, math.ceil(min(total, limit) / NOVUS_PAGE_SIZE))
     else:
-        # ╨Ы╤Ц╤З╨╕╨╗╤М╨╜╨╕╨║ ╨╜╨╡╨┤╨╛╤Б╤В╤Г╨┐╨╜╨╕╨╣: ╨▒╨╡╤А╨╡╨╝╨╛ ╨┐╨╡╤А╤И╤Г ╤Б╤В╨╛╤А╤Ц╨╜╨║╤Г ╨╣ ╨┤╨╕╨▓╨╕╨╝╨╛╤Б╤М toolbar.
+        # Лічильник недоступний: беремо першу сторінку й дивимось toolbar.
         first = _novus_fetch_page(query, 1, shop_id)
         products = _novus_parse_products(first, limit)
         html_total = _novus_total(first)

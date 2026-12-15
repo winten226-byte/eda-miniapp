@@ -38,11 +38,11 @@ LOG = get_logger(__name__)
 
 
 def _format_weight(value) -> str:
-    """╨Т╨░╨│╨░ ╨╖ ╤З╨╕╤Б╨╗╨╛╨▓╨╛╨│╨╛ ╨┐╨╛╨╗╤П API: ╨│╤А╨░╨╝╨╕ ╨░╨▒╨╛ ╨║╤Ц╨╗╨╛╨│╤А╨░╨╝╨╕ тАФ ╤Г ╨╖╨▓╨╕╤З╨╜╨╕╨╣ ╤В╨╡╨║╤Б╤В."""
+    """Вага з числового поля API: грами або кілограми — у звичний текст."""
     if value is None or value == "":
         return ""
     if isinstance(value, str) and re.search(r"[^\W\d_]", value, re.UNICODE):
-        # ╨г╨╢╨╡ ╤В╨╡╨║╤Б╤В ╤Ц╨╖ ╨╛╨┤╨╕╨╜╨╕╤Ж╤П╨╝╨╕ ("900 ╨│", "1 ╨║╨│") тАФ ╨╗╨╕╤И╨░╤Ф╨╝╨╛ ╤П╨║ ╤Ф.
+        # Уже текст із одиницями ("900 г", "1 кг") — лишаємо як є.
         return value.strip()
     try:
         amount = float(value)
@@ -50,16 +50,16 @@ def _format_weight(value) -> str:
         return ""
     if amount <= 0:
         return ""
-    # ╨Т╨░╤А╤Г╤Б ╨▓╤Ц╨┤╨┤╨░╤Ф ╨▓╨░╨│╤Г ╨▓ ╨│╤А╨░╨╝╨░╤Е (╨╜╨░╨▓╤Ц╤В╤М ╨┤╨╗╤П ╨┤╤А╤Ц╨▒╨╜╨╕╤Ж╤М ╨╜╨░ ╨║╤И╤В╨░╨╗╤В "7 ╨│").
+    # Варус віддає вагу в грамах (навіть для дрібниць на кшталт "7 г").
     if amount >= 1000 and abs(amount % 1000) < 1e-6:
-        return f"{int(amount // 1000)} ╨║╨│"
-    return f"{amount:g} ╨│"
+        return f"{int(amount // 1000)} кг"
+    return f"{amount:g} г"
 
 
 def _varus_multisearch_key() -> str:
-    """╨Р╨║╤В╤Г╨░╨╗╤М╨╜╨╕╨╣ apiKey ╨Т╨░╤А╤Г╤Б╨░ ╨╖ ╨║╨╛╨╜╤Д╤Ц╨│╤Г ╤Б╨░╨╣╤В╤Г (╨║╨╡╤И╤Г╤Ф╤В╤М╤Б╤П ╨┤╨╛ ╨┐╤Ц╨▓╨╜╨╛╤З╤Ц).
+    """Актуальний apiKey Варуса з конфігу сайту (кешується до півночі).
 
-    ╨п╨║╤Й╨╛ ╤Б╨░╨╣╤В ╤В╨╕╨╝╤З╨░╤Б╨╛╨▓╨╛ ╨╜╨╡╨┤╨╛╤Б╤В╤Г╨┐╨╜╨╕╨╣ тАФ ╨╗╨╕╤И╨░╤Ф╨╝╨╛╤Б╤П ╨╜╨░ ╨╛╤Б╤В╨░╨╜╨╜╤М╨╛╨╝╤Г ╨▓╤Ц╨┤╨╛╨╝╨╛╨╝╤Г ╨║╨╗╤О╤З╤Ц.
+    Якщо сайт тимчасово недоступний — лишаємося на останньому відомому ключі.
     """
     def load() -> str:
         try:
@@ -74,8 +74,8 @@ def _varus_multisearch_key() -> str:
             )
             if match:
                 return match.group(1)
-        except Exception as exc:  # noqa: BLE001 тАФ ╨┐╤А╨░╤Ж╤О╤Ф╨╝╨╛ ╨╖ ╤А╨╡╨╖╨╡╤А╨▓╨╜╨╕╨╝ ╨║╨╗╤О╤З╨╡╨╝
-            LOG.warning(f"[varus] ╨Э╨╡ ╨▓╨┤╨░╨╗╨╛╤Б╤П ╨╛╨╜╨╛╨▓╨╕╤В╨╕ apiKey: {exc}")
+        except Exception as exc:  # noqa: BLE001 — працюємо з резервним ключем
+            LOG.warning(f"[varus] Не вдалося оновити apiKey: {exc}")
         return VARUS_MS_KEY
 
     return str(_cached(("varus_multisearch_key",), load) or VARUS_MS_KEY)
@@ -84,7 +84,7 @@ def _varus_multisearch_key() -> str:
 def _varus_fetch_ids_page(
     query: str, offset: int, page_size: int
 ) -> tuple[list[str], Optional[int]]:
-    """╨Ю╨┤╨╜╨░ ╤Б╤В╨╛╤А╤Ц╨╜╨║╨░ ID ╨Т╨░╤А╤Г╤Б╨░: (ID, ╨╖╨░╨│╨░╨╗╤М╨╜╨░ ╨║╤Ц╨╗╤М╨║╤Ц╤Б╤В╤М ╨╖╨▒╤Ц╨│╤Ц╨▓ ╨░╨▒╨╛ None)."""
+    """Одна сторінка ID Варуса: (ID, загальна кількість збігів або None)."""
     resp = get(
         "https://api.multisearch.io/",
         params={
@@ -118,11 +118,11 @@ def _varus_fetch_ids_page(
 def _varus_ids_page_safe(
     query: str, offset: int, page_size: int
 ) -> Optional[tuple[list[str], Optional[int]]]:
-    """╨б╤В╨╛╤А╤Ц╨╜╨║╨░ ID ╨╖ ╤А╨╡╤В╤А╨░╤П╨╝╨╕: 429 ╤Ц ╨╝╨╡╤А╨╡╨╢╨╡╨▓╤Ц ╨╖╨▒╨╛╤Ч ╨╜╨╡ ╨╝╨░╤О╤В╤М ╨│╤Г╨▒╨╕╤В╨╕ ╤В╨╛╨▓╨░╤А╨╕."""
+    """Сторінка ID з ретраями: 429 і мережеві збої не мають губити товари."""
     for attempt in range(VARUS_ID_RETRIES):
         try:
             return _varus_fetch_ids_page(query, offset, page_size)
-        except Exception as exc:  # noqa: BLE001 тАФ ╤Б╨┐╤А╨╛╨▒╤Г╤Ф╨╝╨╛ ╤Й╨╡ ╤А╨░╨╖
+        except Exception as exc:  # noqa: BLE001 — спробуємо ще раз
             is_429 = "429" in str(exc)
             if attempt + 1 >= VARUS_ID_RETRIES:
                 return None
@@ -133,10 +133,10 @@ def _varus_ids_page_safe(
 def _varus_search_ids(
     query: str, limit: int
 ) -> tuple[list[str], bool, Optional[int]]:
-    """╨Я╨╛╨▓╨╜╨╕╨╣ ╤Б╨┐╨╕╤Б╨╛╨║ ID ╨Т╨░╤А╤Г╤Б╨░ ╨▒╨╡╨╖ ╤А╨░╨╜╨╜╤М╨╛╤Ч ╨╖╤Г╨┐╨╕╨╜╨║╨╕.
+    """Повний список ID Варуса без ранньої зупинки.
 
-    ``total`` ╨╖ API ╨║╨░╨╢╨╡ ╤В╨╛╤З╨╜╤Г ╨║╤Ц╨╗╤М╨║╤Ц╤Б╤В╤М ╨╖╨▒╤Ц╨│╤Ц╨▓ тАФ ╤В╤П╨│╨╜╨╡╨╝╨╛ ╤А╤Ц╨▓╨╜╨╛ ╤Б╤В╤Ц╨╗╤М╨║╨╕
-    ╤Б╤В╨╛╤А╤Ц╨╜╨╛╨║ (╨┤╨╛ ``limit``), ╨┐╨░╤А╨░╨╗╨╡╨╗╤М╨╜╨╛. ╨Я╨╛╨▓╨╡╤А╤В╨░╤Ф (ID, ╤З╨╕ ╨▒╤Г╨╗╨╕ ╨╖╨▒╨╛╤Ч, total).
+    ``total`` з API каже точну кількість збігів — тягнемо рівно стільки
+    сторінок (до ``limit``), паралельно. Повертає (ID, чи були збої, total).
     """
     page_size = VARUS_ID_PAGE_SIZE
     first = _varus_ids_page_safe(query, 0, page_size)
@@ -155,14 +155,14 @@ def _varus_search_ids(
 
     add_page(first_ids)
     if not first_ids:
-        # ╨Я╨╛╤А╨╛╨╢╨╜╤П ╨┐╨╡╤А╤И╨░ ╤Б╤В╨╛╤А╤Ц╨╜╨║╨░ тАФ ╨░╨▒╨╛ ╤Б╨┐╤А╨░╨▓╨┤╤Ц ╨╜╤Г╨╗╤М ╨╖╨▒╤Ц╨│╤Ц╨▓, ╨░╨▒╨╛ ╤В╨╕╨╝╤З╨░╤Б╨╛╨▓╨░
-        # ╨▓╤Ц╨┤╨┐╨╛╨▓╤Ц╨┤╤М. ╨п╨║╤Й╨╛ API ╨║╨░╨╢╨╡, ╤Й╨╛ ╨╖╨▒╤Ц╨│╨╕ ╤Ф, ╨╜╨╡ ╨╖╨┤╨░╤Ф╨╝╨╛╤Б╤М ╤Ц ╨│╨╛╤А╤В╨░╤Ф╨╝╨╛ ╨┤╨░╨╗╤Ц.
+        # Порожня перша сторінка — або справді нуль збігів, або тимчасова
+        # відповідь. Якщо API каже, що збіги є, не здаємось і гортаємо далі.
         if not total:
             return [], False, total
 
-    # ╨б╨║╤Ц╨╗╤М╨║╨╕ ╤Б╤В╨╛╤А╤Ц╨╜╨╛╨║ ╤А╨╡╨░╨╗╤М╨╜╨╛ ╤Ц╤Б╨╜╤Г╤Ф: ╨▓╤Ц╨┤ total, ╨░╨╗╨╡ ╨╜╨╡ ╨▒╤Ц╨╗╤М╤И╨╡ ╨╖╨░ limit ╤Ц
-    # ╤Б╤В╨╡╨╗╤О ╨▒╨╡╨╖╨┐╨╡╨║╨╕. ╨а╨░╨╜╤Ц╤И╨╡ ╨╖╤Г╨┐╨╕╨╜╤П╨╗╨╕╤Б╤М ╨╜╨░ ╨┐╨╡╤А╤И╤Ц╨╣ ┬л╨┐╨╛╤А╨╛╨╢╨╜╤Ц╨╣┬╗ ╨┐╨░╤З╤Ж╤Ц тАФ ╤З╨╡╤А╨╡╨╖ ╤Ж╨╡
-    # ╨╝╨╛╨│╨╗╨╕ ╨╖╨░╨│╤Г╨▒╨╕╤В╨╕ ╤В╨╛╨▓╨░╤А╨╕, ╤Й╨╛ ╨╣╤И╨╗╨╕ ╨┤╨░╨╗╤Ц ╨┐╤Ц╤Б╨╗╤П ╤Б╤В╨╛╤А╤Ц╨╜╨║╨╕ ╨╖ ╨┤╤Г╨▒╨╗╤П╨╝╨╕.
+    # Скільки сторінок реально існує: від total, але не більше за limit і
+    # стелю безпеки. Раніше зупинялись на першій «порожній» пачці — через це
+    # могли загубити товари, що йшли далі після сторінки з дублями.
     wanted = limit
     if total is not None and total > 0:
         wanted = min(wanted, total)
@@ -185,8 +185,8 @@ def _varus_search_ids(
                 failed = True
                 continue
             page_ids, _ = result
-            # ╨Я╨╛╤А╨╛╨╢╨╜╤О ╤Б╤В╨╛╤А╤Ц╨╜╨║╤Г ╨┐╤А╨╛╤Б╤В╨╛ ╨┐╤А╨╛╨┐╤Г╤Б╨║╨░╤Ф╨╝╨╛, ╨░ ╨╜╨╡ ╨╛╨▒╤А╨╕╨▓╨░╤Ф╨╝╨╛ ╨╛╨▒╤Е╤Ц╨┤:
-            # ╨╛╨║╤А╨╡╨╝╨░ ╤В╨╕╨╝╤З╨░╤Б╨╛╨▓╨░ ╨▓╤Ц╨┤╨┐╨╛╨▓╤Ц╨┤╤М ╨╜╨╡ ╨╝╨░╤Ф ╤Е╨╛╨▓╨░╤В╨╕ ╤А╨╡╤И╤В╤Г ╨║╨░╤В╨░╨╗╨╛╨│╤Г.
+            # Порожню сторінку просто пропускаємо, а не обриваємо обхід:
+            # окрема тимчасова відповідь не має ховати решту каталогу.
             if page_ids:
                 add_page(page_ids)
             if len(ids) >= limit:
@@ -222,11 +222,11 @@ def _varus_fetch_chunk(ids: list[str], shop_id: int) -> list[Optional[dict]]:
 def _varus_fetch_chunk_safe(
     ids: list[str], shop_id: int
 ) -> Optional[list[Optional[dict]]]:
-    """GraphQL-╤З╨░╨╜╨║ ╨╖ ╤А╨╡╤В╤А╨░╤П╨╝╨╕; None ╨╛╨╖╨╜╨░╤З╨░╤Ф, ╤Й╨╛ ╤Ж╤Ц ╤В╨╛╨▓╨░╤А╨╕ ╨┤╤Ц╤Б╤В╨░╤В╨╕ ╨╜╨╡ ╨▓╨┤╨░╨╗╨╛╤Б╤П."""
+    """GraphQL-чанк з ретраями; None означає, що ці товари дістати не вдалося."""
     for attempt in range(VARUS_CHUNK_RETRIES + 1):
         try:
             return _varus_fetch_chunk(ids, shop_id)
-        except Exception:  # noqa: BLE001 тАФ ╤Б╨┐╤А╨╛╨▒╤Г╤Ф╨╝╨╛ ╤Й╨╡ ╤А╨░╨╖
+        except Exception:  # noqa: BLE001 — спробуємо ще раз
             if attempt >= VARUS_CHUNK_RETRIES:
                 return None
             time.sleep(0.4 * (attempt + 1))
@@ -243,11 +243,11 @@ def search_varus(query: str, limit: int, location: dict | None = None) -> list[P
     ids, ids_failed, _total = _varus_search_ids(query, limit)
     if not ids:
         if ids_failed:
-            raise StorePartialError([], "╨╜╨╡ ╨▓╨┤╨░╨╗╨╛╤Б╤П ╨╖╨░╨▓╨░╨╜╤В╨░╨╢╨╕╤В╨╕ ╤Б╨┐╨╕╤Б╨╛╨║ ╤В╨╛╨▓╨░╤А╤Ц╨▓")
+            raise StorePartialError([], "не вдалося завантажити список товарів")
         return []
 
-    # GraphQL ╨┐╤А╨╕╨╣╨╝╨░╤Ф ╨▒╨░╨│╨░╤В╨╛ ╤В╨╛╨▓╨░╤А╤Ц╨▓ ╨▓ ╨╛╨┤╨╜╨╛╨╝╤Г ╨╖╨░╨┐╨╕╤В╤Ц; 100 ╨╜╨░ ╨╖╨░╨┐╨╕╤В ╤И╨▓╨╕╨┤╤И╨╡ ╨╖╨░ 50
-    # (╨╝╨╡╨╜╤И╨╡ round-trip'╤Ц╨▓), ╨░ ╤З╨░╤Б╤В╨╕╨╜╨╕ ╨▓╨░╨╜╤В╨░╨╢╨╕╨╝╨╛ ╨┐╨░╤А╨░╨╗╨╡╨╗╤М╨╜╨╛ (5 ╨┐╨╛╤В╨╛╨║╤Ц╨▓).
+    # GraphQL приймає багато товарів в одному запиті; 100 на запит швидше за 50
+    # (менше round-trip'ів), а частини вантажимо паралельно (5 потоків).
     chunks = _chunks(ids, VARUS_CHUNK_SIZE)
     with ThreadPoolExecutor(
         max_workers=min(VARUS_CHUNK_WORKERS, len(chunks))
@@ -277,7 +277,7 @@ def search_varus(query: str, limit: int, location: dict | None = None) -> list[P
             old_price = regular if (special or promo) and regular > price else None
 
             product = make_product(
-                "╨Т╨░╤А╤Г╤Б",
+                "Варус",
                 item.get("name", ""),
                 price,
                 f"https://varus.ua/{item.get('urlKey', '')}",
@@ -292,10 +292,10 @@ def search_varus(query: str, limit: int, location: dict | None = None) -> list[P
         if len(products) >= limit:
             break
 
-    # ╨п╨║╤Й╨╛ ╤З╨░╤Б╤В╨╕╨╜╤Г ╤Б╤В╨╛╤А╤Ц╨╜╨╛╨║/╤З╨░╨╜╨║╤Ц╨▓ ╨╜╨╡ ╨▓╨┤╨░╨╗╨╛╤Б╤П ╨┤╤Ц╤Б╤В╨░╤В╨╕ тАФ ╨╜╨╡ ╨▓╨┤╨░╤Ф╨╝╨╛, ╤Й╨╛ ╤Б╨┐╨╕╤Б╨╛╨║
-    # ╨┐╨╛╨▓╨╜╨╕╨╣: ╨▓╤Ц╨┤╨┤╨░╤Ф╨╝╨╛ ╨╖╤Ц╨▒╤А╨░╨╜╨╡ ╨╣ ╨┐╨╛╨┐╨╡╤А╨╡╨┤╨╢╨░╤Ф╨╝╨╛ (╤Ц╨╜╨░╨║╤И╨╡ ╤В╨╛╨▓╨░╤А╨╕ ╤В╨╕╤Е╨╛ ╨╖╨╜╨╕╨║╨░╤О╤В╤М).
+    # Якщо частину сторінок/чанків не вдалося дістати — не вдаємо, що список
+    # повний: віддаємо зібране й попереджаємо (інакше товари тихо зникають).
     if (ids_failed or chunks_failed) and len(products) < limit:
         raise StorePartialError(
-            products[:limit], "╤З╨░╤Б╤В╨╕╨╜╤Г ╤В╨╛╨▓╨░╤А╤Ц╨▓ ╨╜╨╡ ╨▓╨┤╨░╨╗╨╛╤Б╤П ╨╖╨░╨▓╨░╨╜╤В╨░╨╢╨╕╤В╨╕"
+            products[:limit], "частину товарів не вдалося завантажити"
         )
     return products[:limit]

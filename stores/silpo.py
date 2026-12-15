@@ -14,10 +14,10 @@ def search_silpo(
     branch_id: str | None = None,
     location: dict | None = None,
 ) -> list[Product]:
-    """╨ж╤Ц╨╜╨╕ ╨║╨╛╨╜╨║╤А╨╡╤В╨╜╨╛╨│╨╛ ╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╨╜╤П; ╨▒╨╡╨╖ branch_id тАФ ╤В╨╕╨┐╨╛╨▓╨╡ ╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╨╜╤П.
+    """Ціни конкретного відділення; без branch_id — типове відділення.
 
-    API ╨▓╤Ц╨┤╨┤╨░╤Ф ╨╖╨░╨│╨░╨╗╤М╨╜╤Г ╨║╤Ц╨╗╤М╨║╤Ц╤Б╤В╤М (`total`) ╤Ц ╨┐╤Ц╨┤╤В╤А╨╕╨╝╤Г╤Ф `offset`, ╤В╨╛╨╝╤Г
-    ╨╖╨░╨▒╨╕╤А╨░╤Ф╨╝╨╛ ╨▓╤Б╤Ц ╤Б╤В╨╛╤А╤Ц╨╜╨║╨╕, ╨░ ╨╜╨╡ ╨╗╨╕╤И╨╡ ╨┐╨╡╤А╤И╤Ц `limit` ╤В╨╛╨▓╨░╤А╤Ц╨▓.
+    API віддає загальну кількість (`total`) і підтримує `offset`, тому
+    забираємо всі сторінки, а не лише перші `limit` товарів.
     """
     branch = (branch_id or SILPO_BRANCH).strip()
     url = f"https://sf-ecom-api.silpo.ua/v1/uk/branches/{branch}/products"
@@ -58,20 +58,20 @@ def search_silpo(
     products: list[Product] = []
     for item in list(items_by_key.values())[:limit]:
         ratio = str(item.get("ratio") or "").lower()
-        weighted = bool(item.get("weighted")) or ratio in ("╨║╨│", "kg")
+        weighted = bool(item.get("weighted")) or ratio in ("кг", "kg")
         if weighted:
-            # ╨Ф╨╗╤П ╨▓╨░╨│╨╛╨▓╨╕╤Е ╤В╨╛╨▓╨░╤А╤Ц╨▓ `price`/`oldPrice` тАФ ╤Ж╤Ц╨╜╨░ ╨╖╨░ ╨║╤Ц╨╗╨╛╨│╤А╨░╨╝,
-            # ╨░ `displayPrice` тАФ ╨╖╨░ 100 ╨│. ╨Я╨╛╨║╨░╨╖╤Г╤Ф╨╝╨╛ ╤Ж╤Ц╨╜╤Г ╨╖╨░ 1 ╨║╨│, ╤Й╨╛╨▒
-            # ╨╖╨╜╨╕╨╢╨║╨░ ╨╣ ╤Ж╤Ц╨╜╨░ ╨╖╨░ ╨╛╨┤╨╕╨╜╨╕╤Ж╤О ╨╜╨╡ ╤А╨╛╨╖╤Е╨╛╨┤╨╕╨╗╨╕╤Б╤П ╨╖ ╤Ц╨╜╤И╨╕╨╝╨╕ ╨╝╨╡╤А╨╡╨╢╨░╨╝╨╕.
-            weight_text = "1 ╨║╨│"
-            price_unit = "╨║╨│"
+            # Для вагових товарів `price`/`oldPrice` — ціна за кілограм,
+            # а `displayPrice` — за 100 г. Показуємо ціну за 1 кг, щоб
+            # знижка й ціна за одиницю не розходилися з іншими мережами.
+            weight_text = "1 кг"
+            price_unit = "кг"
         else:
             weight_text = str(
                 item.get("displayRatio") or item.get("ratio") or ""
             ).strip()
-            price_unit = "╤И╤В"
+            price_unit = "шт"
         product = make_product(
-            "╨б╤Ц╨╗╤М╨┐╨╛",
+            "Сільпо",
             item.get("title", ""),
             item.get("price"),
             f"https://silpo.ua/product/{item.get('slug', '')}",
@@ -87,8 +87,8 @@ def search_silpo(
                     for p in (item.get("promotions") or [])
                 )
             ),
-            # ╨ж╨╡ ╤Ж╤Ц╨╜╨╕ ╨╛╨╜╨╗╨░╨╣╨╜-╨║╨░╤В╨░╨╗╨╛╨│╤Г ╨║╨╛╨╜╨║╤А╨╡╤В╨╜╨╛╨│╨╛ ╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╨╜╤П, ╨╜╨╡ ╤Ж╤Ц╨╜╨░ ╨╜╨░ ╨┐╨╛╨╗╨╕╤Ж╤Ц.
-            sale_channel="╨╛╨╜╨╗╨░╨╣╨╜",
+            # Це ціни онлайн-каталогу конкретного відділення, не ціна на полиці.
+            sale_channel="онлайн",
         )
         if product:
             products.append(product)
