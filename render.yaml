@@ -14,7 +14,7 @@ services:
       - key: BOT_TOKEN
         sync: false
       # ID адміністраторів для /stats, /feedbacks і повідомлень про відгуки.
-      # 1591310608 уже доданий у stats_store.py — можна лишити порожнім.
+      # Без ADMIN_IDS адміністраторів немає — вкажіть хоча б один ID.
       - key: ADMIN_IDS
         sync: false
       # PostgreSQL (рекомендовано безкоштовний Neon). Без нього — локальний SQLite.

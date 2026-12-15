@@ -17,6 +17,10 @@ import zlib
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from logging_config import get_logger
+
+LOG = get_logger(__name__)
+
 try:  # На Linux/Render працює штатно; на Windows потрібен пакет tzdata.
     from zoneinfo import ZoneInfo
 
@@ -57,7 +61,7 @@ def _db() -> Any | None:
         try:
             return _DB_PROVIDER()
         except Exception as exc:  # noqa: BLE001 — кеш не має ламати пошук
-            print(f"[search-cache] БД недоступна: {exc}", flush=True)
+            LOG.error(f"[search-cache] БД недоступна: {exc}")
             return None
 
     global _FALLBACK_DB
@@ -70,7 +74,7 @@ def _db() -> Any | None:
 
                 _FALLBACK_DB = Database()
             except Exception as exc:  # noqa: BLE001
-                print(f"[search-cache] Не вдалося відкрити БД: {exc}", flush=True)
+                LOG.warning(f"[search-cache] Не вдалося відкрити БД: {exc}")
                 return None
     return _FALLBACK_DB
 
@@ -153,7 +157,7 @@ class SearchCache:
                 try:
                     value = _decode(str(row.get("payload") or ""))
                 except Exception as exc:  # noqa: BLE001 — зіпсований запис перерахуємо
-                    print(f"[search-cache] Не вдалося прочитати запис: {exc}", flush=True)
+                    LOG.warning(f"[search-cache] Не вдалося прочитати запис: {exc}")
                 else:
                     if _soft_expired(value):
                         self._log("EXPIRED", label, started, "db-soft")
@@ -237,7 +241,7 @@ class SearchCache:
         try:
             return db.get_search_cache(key)
         except Exception as exc:  # noqa: BLE001 — працюємо без БД
-            print(f"[search-cache] Помилка читання кешу: {exc}", flush=True)
+            LOG.warning(f"[search-cache] Помилка читання кешу: {exc}")
             return None
 
     def _db_set(self, key: str, day: str, value: Any) -> None:
@@ -247,7 +251,7 @@ class SearchCache:
         try:
             db.set_search_cache(key, day, _encode(value))
         except Exception as exc:  # noqa: BLE001
-            print(f"[search-cache] Помилка запису кешу: {exc}", flush=True)
+            LOG.warning(f"[search-cache] Помилка запису кешу: {exc}")
 
     def _maybe_cleanup(self, day: str) -> None:
         with self._cleanup_guard:
@@ -260,7 +264,7 @@ class SearchCache:
         try:
             db.delete_search_cache_before(day)
         except Exception as exc:  # noqa: BLE001
-            print(f"[search-cache] Помилка очищення кешу: {exc}", flush=True)
+            LOG.warning(f"[search-cache] Помилка очищення кешу: {exc}")
 
     # ---------- Логи ----------
 
@@ -269,9 +273,8 @@ class SearchCache:
         elapsed = time.monotonic() - started
         name = f" {label!r}" if label else ""
         tail = f" {extra}" if extra else ""
-        print(
+        LOG.info(
             f"[search-cache] {status}{name} {elapsed:.2f}s{tail}",
-            flush=True,
         )
 
 
@@ -280,3 +283,5 @@ _CACHE = SearchCache()
 
 def get_search_cache() -> SearchCache:
     return _CACHE
+
+

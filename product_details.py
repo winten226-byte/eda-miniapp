@@ -18,6 +18,10 @@ from urllib.parse import urlparse
 import requests
 from bs4 import BeautifulSoup
 
+from logging_config import get_logger
+
+LOG = get_logger(__name__)
+
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -171,7 +175,7 @@ def _fetch(url: str) -> str | None:
                     continue
             return raw.decode("utf-8", "replace")
     except requests.RequestException as exc:
-        print(f"[details] Не вдалося завантажити {url}: {exc}", flush=True)
+        LOG.warning(f"[details] Не вдалося завантажити {url}: {exc}")
         return None
     finally:
         sem.release()
@@ -410,3 +414,5 @@ def get_product_details(raw_url: str) -> dict:
     details.update({"ok": True, "url": url, "store": store})
     _cache_set(url, details)
     return dict(details)
+
+

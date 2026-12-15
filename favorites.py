@@ -15,13 +15,17 @@ from __future__ import annotations
 
 import asyncio
 import html
-import os
+import config
+from logging_config import get_logger
 import threading
 import time
 from typing import Any, Callable
 
 from price_history import product_row
 from storage import Database
+
+LOG = get_logger(__name__)
+
 
 # Режими сповіщень.
 ALERT_MODES = {
@@ -133,7 +137,7 @@ class FavoriteStore:
                 return db
             except Exception as exc:  # noqa: BLE001 — бот не має падати через БД
                 self._failed_at = time.time()
-                print(f"[favorites] Сховище недоступне: {exc}", flush=True)
+                LOG.error(f"[favorites] Сховище недоступне: {exc}")
                 return None
 
     def add(
@@ -156,7 +160,7 @@ class FavoriteStore:
                 return ""
             return db.add_favorite(user_id, row)
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося додати товар: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося додати товар: {exc}")
             return ""
 
     def remove(self, user_id: str, product_key: str) -> bool:
@@ -166,7 +170,7 @@ class FavoriteStore:
         try:
             return db.remove_favorite(user_id, product_key)
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося прибрати товар: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося прибрати товар: {exc}")
             return False
 
     def clear(self, user_id: str) -> int:
@@ -176,7 +180,7 @@ class FavoriteStore:
         try:
             return db.clear_favorites(user_id)
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося очистити обране: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося очистити обране: {exc}")
             return 0
 
     def list(self, user_id: str, limit: int = FAVORITE_LIMIT) -> list[dict]:
@@ -186,7 +190,7 @@ class FavoriteStore:
         try:
             rows = db.list_favorites(user_id, limit)
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося прочитати обране: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося прочитати обране: {exc}")
             return []
         items: list[dict] = []
         for row in rows:
@@ -224,7 +228,7 @@ class FavoriteStore:
         try:
             return db.favorite_keys(user_id)
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося прочитати ключі: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося прочитати ключі: {exc}")
             return []
 
     def keys_meta(self, user_id: str) -> dict[str, dict]:
@@ -235,7 +239,7 @@ class FavoriteStore:
         try:
             return db.favorite_meta(user_id)
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося прочитати метадані: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося прочитати метадані: {exc}")
             return {}
 
     def count(self, user_id: str) -> int:
@@ -245,7 +249,7 @@ class FavoriteStore:
         try:
             return db.favorite_count(user_id)
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося порахувати обране: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося порахувати обране: {exc}")
             return 0
 
     def set_alert(
@@ -269,7 +273,7 @@ class FavoriteStore:
                 alert_percent=alert_percent,
             )
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося зберегти сповіщення: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося зберегти сповіщення: {exc}")
             return False
 
     def enabled(self, user_id: str) -> bool:
@@ -279,7 +283,7 @@ class FavoriteStore:
         try:
             return db.alerts_enabled(user_id)
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося прочитати налаштування: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося прочитати налаштування: {exc}")
             return True
 
     def set_enabled(self, user_id: str, enabled: bool) -> bool:
@@ -290,7 +294,7 @@ class FavoriteStore:
             db.set_alerts_enabled(user_id, enabled)
             return True
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося змінити налаштування: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося змінити налаштування: {exc}")
             return False
 
     def names_for_history(self, limit: int = 40) -> list[str]:
@@ -301,7 +305,7 @@ class FavoriteStore:
         try:
             names = db.favorite_names(limit)
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося прочитати назви: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося прочитати назви: {exc}")
             return []
         result: list[str] = []
         seen: set[str] = set()
@@ -321,7 +325,7 @@ class FavoriteStore:
         try:
             rows = db.favorite_alert_candidates(limit)
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося прочитати обране: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося прочитати обране: {exc}")
             return {"checked": 0, "alerts": [], "refreshed": 0}
         keys = list(
             dict.fromkeys(
@@ -333,7 +337,7 @@ class FavoriteStore:
         try:
             latest = db.latest_price_snapshots(keys)
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося прочитати знімки: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося прочитати знімки: {exc}")
             return {"checked": len(rows), "alerts": [], "refreshed": 0}
 
         alerts: list[dict] = []
@@ -365,7 +369,7 @@ class FavoriteStore:
                 float(alert.get("price") or 0),
             )
         except Exception as exc:  # noqa: BLE001
-            print(f"[favorites] Не вдалося позначити сповіщення: {exc}", flush=True)
+            LOG.warning(f"[favorites] Не вдалося позначити сповіщення: {exc}")
             return False
 
 
@@ -480,12 +484,12 @@ def build_alert(favorite: dict, snapshot: dict, decision: dict) -> dict:
 
 
 def env_alerts_enabled() -> bool:
-    raw = (os.getenv("ALERTS_ENABLED") or "1").strip().lower()
+    raw = config.env_alerts_enabled()
     return raw not in ("0", "false", "no", "off")
 
 
 def env_interval_hours() -> float:
-    raw = (os.getenv("ALERTS_INTERVAL_HOURS") or "").strip()
+    raw = config.env_alerts_interval_hours()
     try:
         return max(0.05, float(raw))
     except (TypeError, ValueError):
@@ -493,7 +497,7 @@ def env_interval_hours() -> float:
 
 
 def env_initial_delay() -> float:
-    raw = (os.getenv("ALERTS_INITIAL_DELAY_SECONDS") or "").strip()
+    raw = config.env_alerts_initial_delay_seconds()
     try:
         return max(0.0, float(raw))
     except (TypeError, ValueError):
@@ -501,7 +505,7 @@ def env_initial_delay() -> float:
 
 
 def env_max_per_run() -> int:
-    raw = (os.getenv("ALERTS_MAX_PER_RUN") or "").strip()
+    raw = config.env_alerts_max_per_run()
     try:
         return max(1, int(raw))
     except (TypeError, ValueError):
@@ -541,19 +545,19 @@ async def alerts_loop(
                     ok = await send(alert.get("user_id") or "", alert.get("text") or "")
                 except Exception as exc:  # noqa: BLE001 — один збій не зупиняє цикл
                     ok = False
-                    print(f"[alerts] Помилка надсилання: {exc}", flush=True)
+                    LOG.warning(f"[alerts] Помилка надсилання: {exc}")
                 if ok:
                     favorites.mark_notified(alert)
                     sent += 1
                 else:
                     failed += 1
             if result.get("checked") or sent or failed:
-                print(
+                LOG.warning(
                     "[alerts] Перевірено "
                     f"{result.get('checked', 0)}, надіслано {sent}, "
                     f"не вдалося {failed}",
-                    flush=True,
                 )
         except Exception as exc:  # noqa: BLE001 — цикл не має помирати
-            print(f"[alerts] Помилка циклу: {exc}", flush=True)
+            LOG.warning(f"[alerts] Помилка циклу: {exc}")
         await asyncio.sleep(interval * 3600)
+
