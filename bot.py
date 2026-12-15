@@ -24,7 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
+import config
+from logging_config import get_logger
 import sys
 from pathlib import Path
 
@@ -48,7 +49,7 @@ logging.basicConfig(level=logging.INFO)
 
 def get_token() -> str:
     """Спочатку змінна оточення (Render), потім локальний bot_token.txt."""
-    token = (os.getenv("BOT_TOKEN") or "").strip()
+    token = config.env_bot_token()
     if token:
         return token
     if TOKEN_FILE.exists():
@@ -67,7 +68,7 @@ def get_webapp_url() -> str:
         override = _valid_url(OVERRIDE_URL_FILE.read_text(encoding="utf-8-sig"))
         if override:
             return override
-    env_url = _valid_url(os.getenv("WEBAPP_URL") or "")
+    env_url = _valid_url(config.env_webapp_url())
     if env_url:
         return env_url
     if URL_FILE.exists():
@@ -126,7 +127,7 @@ async def main() -> None:
             )
             return True
         except Exception as exc:  # noqa: BLE001 — один користувач не зупиняє цикл
-            print(f"[alerts] Не вдалося надіслати {chat_id}: {exc}", flush=True)
+            LOG.warning(f"[alerts] Не вдалося надіслати {chat_id}: {exc}")
             return False
 
     dp = Dispatcher()
@@ -143,7 +144,7 @@ async def main() -> None:
 
     history_task: asyncio.Task | None = None
     alerts_task: asyncio.Task | None = None
-    enabled = (os.getenv("HISTORY_ENABLED") or "1").strip().lower()
+    enabled = config.env_history_enabled()
     if enabled not in ("0", "false", "no", "off"):
         history_task = asyncio.create_task(
             history_loop(history, extra_queries=favorites.names_for_history)
@@ -152,7 +153,7 @@ async def main() -> None:
         alerts_task = asyncio.create_task(alerts_loop(favorites, send_alert))
 
     admins = ", ".join(str(item) for item in sorted(stats.admin_ids)) or "не налаштовано"
-    print(f"Бот запущено. Адміністратори: {admins}", flush=True)
+    LOG.info(f"Бот запущено. Адміністратори: {admins}")
     try:
         await dp.start_polling(bot)
     finally:
@@ -168,3 +169,5 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+LOG = get_logger(__name__)

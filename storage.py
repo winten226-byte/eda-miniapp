@@ -11,7 +11,6 @@ web-сервіс і worker бачили одні й ті самі користу
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -85,13 +84,13 @@ class Database:
     """
 
     def __init__(self, url: str | None = None, sqlite_path: Path | None = None):
-        raw = (url if url is not None else os.getenv("DATABASE_URL", "")).strip()
+        raw = config.env_database_url() if url is None else str(url).strip()
         if raw.startswith("postgres://"):
             raw = "postgresql://" + raw[len("postgres://") :]
         self.url = raw
         self.is_postgres = raw.startswith(("postgresql://", "postgres://"))
         self.sqlite_path = Path(
-            sqlite_path or os.getenv("SQLITE_PATH") or DEFAULT_SQLITE_PATH
+            sqlite_path or config.env_sqlite_path() or DEFAULT_SQLITE_PATH
         )
         self._lock = threading.RLock()
         self._migrate()
@@ -1353,7 +1352,7 @@ class Database:
         try:
             raw = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as exc:
-            print(f"[db] Не вдалося прочитати {path}: {exc}", flush=True)
+            LOG.warning(f"[db] Не вдалося прочитати {path}: {exc}")
             return
         if not isinstance(raw, dict):
             return
@@ -1442,9 +1441,13 @@ class Database:
                 imported_feedbacks += 1
 
             if imported_users or imported_feedbacks:
-                print(
+                LOG.info(
                     "[db] Імпортовано зі stats.json: "
                     f"{imported_users} користувачів, "
                     f"{imported_feedbacks} відгуків",
-                    flush=True,
                 )
+
+import config
+from logging_config import get_logger
+
+LOG = get_logger(__name__)

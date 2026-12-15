@@ -9,7 +9,6 @@ import argparse
 import json
 import math
 import re
-import sys
 import threading
 import time
 import uuid
@@ -410,7 +409,7 @@ def get_atb_nearby_stores(lat: float, lon: float, count: int = 1) -> list[dict]:
                 )
                 payload = resp.json()
             except Exception as exc:  # noqa: BLE001 — пробуємо наступне місто
-                print(f"[atb] cityid {city['id']}: {exc}", flush=True)
+                LOG.info(f"[atb] cityid {city['id']}: {exc}")
                 continue
             if str(payload.get("res")) not in {"1", "True"} or not payload.get("coordinates"):
                 continue
@@ -549,7 +548,7 @@ def get_novus_shops(lat: float | None = None, lon: float | None = None) -> list[
                     return []
                 rows = (payload.get("data") or {}).values()
             except Exception as exc:  # noqa: BLE001 — одне місто не блокує інші
-                print(f"[novus] Не вдалося отримати магазини {city.get('name')}: {exc}", flush=True)
+                LOG.warning(f"[novus] Не вдалося отримати магазини {city.get('name')}: {exc}")
                 return []
             city_shops: list[dict] = []
             for row in rows:
@@ -642,7 +641,7 @@ def resolve_location(
         try:
             result[key] = finder()
         except Exception as exc:  # noqa: BLE001 — локація однієї мережі не блокує пошук
-            print(f"[{key}] Не вдалося вибрати найближчий магазин: {exc}", flush=True)
+            LOG.warning(f"[{key}] Не вдалося вибрати найближчий магазин: {exc}")
             result[key] = None
     return result
 
@@ -1145,10 +1144,9 @@ def _enrich_atb_products(products: list[Product], store_id: Optional[str]) -> No
         executor.shutdown(wait=False, cancel_futures=True)
 
     if pending:
-        print(
+        LOG.info(
             f"[search] АТБ: уточнено {len(subset) - len(pending)}/"
             f"{len(subset)} цін за {ATB_ENRICH_BUDGET:.1f}s",
-            flush=True,
         )
     mark_note([futures[future] for future in pending])
     mark_note(rest)
@@ -1546,7 +1544,7 @@ def _varus_multisearch_key() -> str:
             if match:
                 return match.group(1)
         except Exception as exc:  # noqa: BLE001 — працюємо з резервним ключем
-            print(f"[varus] Не вдалося оновити apiKey: {exc}", flush=True)
+            LOG.warning(f"[varus] Не вдалося оновити apiKey: {exc}")
         return VARUS_MS_KEY
 
     return str(_cached(("varus_multisearch_key",), load) or VARUS_MS_KEY)
@@ -2389,24 +2387,21 @@ def _find_products_uncached(
         except StorePartialError as exc:
             elapsed = time.monotonic() - started
             store_errors[key] = str(exc)
-            print(
+            LOG.info(
                 f"[search] {store_name} {query!r}: частково {len(exc.products)} "
                 f"за {elapsed:.1f}s — {exc}",
-                flush=True,
             )
             return exc.products
         except Exception as exc:
             elapsed = time.monotonic() - started
-            print(
+            LOG.warning(
                 f"[search] {store_name} {query!r}: помилка за {elapsed:.1f}s — "
                 f"{type(exc).__name__}: {exc}",
-                flush=True,
             )
             raise
         elapsed = time.monotonic() - started
-        print(
+        LOG.info(
             f"[search] {store_name} {query!r}: {len(products)} за {elapsed:.1f}s",
-            flush=True,
         )
         return products
 
@@ -2576,3 +2571,6 @@ if __name__ == "__main__":
             print(f"{idx}. [{item.store}] {item.name} — {item.price:.2f} грн{up_str}")
         if errs:
             print("Помилки:", errs)
+from logging_config import get_logger
+
+LOG = get_logger(__name__)

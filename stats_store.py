@@ -6,7 +6,6 @@
 """
 from __future__ import annotations
 
-import os
 import threading
 import time
 from pathlib import Path
@@ -33,7 +32,7 @@ __all__ = [
 def parse_admin_ids(raw: str | None = None) -> set[int]:
     """Розбирає ADMIN_IDS: ``123, 456`` або ``123;456``."""
     if raw is None:
-        raw = os.getenv("ADMIN_IDS", "")
+        raw = config.env_admin_ids()
     ids: set[int] = set(DEFAULT_ADMIN_IDS)
     for part in raw.replace(";", ",").split(","):
         part = part.strip()
@@ -74,7 +73,7 @@ class StatsStore:
         db: Database | None = None,
     ):
         if path is None:
-            raw_path = (os.getenv("STATS_FILE") or "").strip()
+            raw_path = config.env_stats_file()
             path = Path(raw_path) if raw_path else HERE / "stats.json"
         self.path = Path(path)
         self.admin_ids = parse_admin_ids() if admin_ids is None else admin_ids
@@ -100,7 +99,7 @@ class StatsStore:
                 return db
             except Exception as exc:  # noqa: BLE001 — бот не має падати через БД
                 self._failed_at = time.time()
-                print(f"[db] Сховище недоступне: {exc}", flush=True)
+                LOG.warning(f"[db] Сховище недоступне: {exc}")
                 return None
 
     def get_db(self) -> Database | None:
@@ -109,7 +108,7 @@ class StatsStore:
 
     def _disable_db(self, exc: Exception) -> None:
         """Тимчасово відключити БД після помилки, щоб не гальмувати запити."""
-        print(f"[db] Відключаю сховище після помилки: {exc}", flush=True)
+        LOG.info(f"[db] Відключаю сховище після помилки: {exc}")
         with self._lock:
             self._db = None
             self._failed_at = time.time()
@@ -142,7 +141,7 @@ class StatsStore:
                 event,
             )
         except Exception as exc:  # noqa: BLE001 — аналітика не блокує бота
-            print(f"[db] Не вдалося записати подію {event}: {exc}", flush=True)
+            LOG.warning(f"[db] Не вдалося записати подію {event}: {exc}")
 
     def touch_identity(
         self,
@@ -161,7 +160,7 @@ class StatsStore:
                 return
             db.touch_user(uid, username, name, event)
         except Exception as exc:  # noqa: BLE001
-            print(f"[db] Не вдалося записати подію {event}: {exc}", flush=True)
+            LOG.warning(f"[db] Не вдалося записати подію {event}: {exc}")
 
     def set_location(
         self,
@@ -188,7 +187,7 @@ class StatsStore:
                 address,
             )
         except Exception as exc:  # noqa: BLE001
-            print(f"[db] Не вдалося зберегти геолокацію: {exc}", flush=True)
+            LOG.warning(f"[db] Не вдалося зберегти геолокацію: {exc}")
 
     def add_feedback(
         self,
@@ -223,7 +222,7 @@ class StatsStore:
                 verified=bool(verified and user_id),
             )
         except Exception as exc:  # noqa: BLE001 — відгук ще надішлемо адміну
-            print(f"[db] Не вдалося зберегти відгук: {exc}", flush=True)
+            LOG.warning(f"[db] Не вдалося зберегти відгук: {exc}")
             return 0
 
     def summary(self) -> dict:
@@ -233,7 +232,7 @@ class StatsStore:
             if db is not None:
                 return db.summary()
         except Exception as exc:  # noqa: BLE001
-            print(f"[db] Не вдалося отримати статистику: {exc}", flush=True)
+            LOG.warning(f"[db] Не вдалося отримати статистику: {exc}")
         return {
             "total_users": 0,
             "new_24h": 0,
@@ -252,7 +251,7 @@ class StatsStore:
             if db is not None:
                 return db.feedback_total()
         except Exception as exc:  # noqa: BLE001
-            print(f"[db] Не вдалося порахувати відгуки: {exc}", flush=True)
+            LOG.warning(f"[db] Не вдалося порахувати відгуки: {exc}")
         return 0
 
     def recent_feedbacks(self, limit: int = 10, page: int = 1) -> list[dict]:
@@ -262,7 +261,7 @@ class StatsStore:
             if db is not None:
                 return db.recent_feedbacks(limit, page)
         except Exception as exc:  # noqa: BLE001
-            print(f"[db] Не вдалося прочитати відгуки: {exc}", flush=True)
+            LOG.warning(f"[db] Не вдалося прочитати відгуки: {exc}")
         return []
 
     def record_referral(self, referrer_id: str, referred_id: str) -> bool:
@@ -365,4 +364,9 @@ class StatsStore:
         except Exception as exc:  # noqa: BLE001
             self._disable_db(exc)
             return []
+
+import config
+from logging_config import get_logger
+
+LOG = get_logger(__name__)
 

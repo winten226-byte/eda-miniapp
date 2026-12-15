@@ -38,13 +38,13 @@ def main() -> None:
 
     ssh = shutil.which("ssh")
     if not ssh:
-        print("Не знайдено ssh. Встановіть OpenSSH Client.", flush=True)
+        LOG.warning("Не знайдено ssh. Встановіть OpenSSH Client.")
         sys.exit(1)
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), app.Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    print(f"Локальний сервер: http://localhost:{args.port}", flush=True)
-    print("Підключаємо публічний тунель localhost.run...", flush=True)
+    LOG.info(f"Локальний сервер: http://localhost:{args.port}")
+    LOG.info("Підключаємо публічний тунель localhost.run...")
 
     known_hosts = os.path.join(HERE, ".ssh_known_hosts")
     cmd = [
@@ -83,19 +83,19 @@ def main() -> None:
             if match and not announced:
                 url = match.group(0)
                 announced = True
-                print("\n" + "=" * 74, flush=True)
-                print(f"ПУБЛІЧНЕ HTTPS-ПОСИЛАННЯ: {url}", flush=True)
-                print("=" * 74 + "\n", flush=True)
+                LOG.info("\n" + "=" * 74)
+                LOG.info(f"ПУБЛІЧНЕ HTTPS-ПОСИЛАННЯ: {url}")
+                LOG.info("=" * 74 + "\n")
                 try:
                     with open(url_file, "w", encoding="utf-8") as fh:
                         fh.write(url + "\n")
-                    print(f"Посилання збережено у {url_file}", flush=True)
+                    LOG.info(f"Посилання збережено у {url_file}")
                 except OSError:
                     pass
             else:
-                print(line, flush=True)
+                LOG.info(line)
     except KeyboardInterrupt:
-        print("\nЗупинено.", flush=True)
+        LOG.info("\nЗупинено.")
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -109,3 +109,6 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+from logging_config import get_logger
+
+LOG = get_logger(__name__)

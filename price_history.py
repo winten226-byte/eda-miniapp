@@ -17,7 +17,8 @@ import argparse
 import asyncio
 import hashlib
 import json
-import os
+import config
+from logging_config import get_logger
 import re
 import sys
 import threading
@@ -281,7 +282,7 @@ class PriceHistory:
                 return db
             except Exception as exc:  # noqa: BLE001 — бот не має падати через БД
                 self._failed_at = time.time()
-                print(f"[history] Сховище недоступне: {exc}", flush=True)
+                LOG.warning(f"[history] Сховище недоступне: {exc}")
                 return None
 
     def record_rows(
@@ -303,7 +304,7 @@ class PriceHistory:
                 captured_at=captured_at,
             )
         except Exception as exc:  # noqa: BLE001
-            print(f"[history] Не вдалося зберегти знімки: {exc}", flush=True)
+            LOG.warning(f"[history] Не вдалося зберегти знімки: {exc}")
             return 0
 
     def record_products(
@@ -327,7 +328,7 @@ class PriceHistory:
                 return {}
             return db.price_stats_many(keys, days)
         except Exception as exc:  # noqa: BLE001
-            print(f"[history] Не вдалося прочитати історію: {exc}", flush=True)
+            LOG.warning(f"[history] Не вдалося прочитати історію: {exc}")
             return {}
 
     def stats_for_products(self, products: list[dict], days: int = 90) -> list[dict]:
@@ -363,7 +364,7 @@ class PriceHistory:
                 if insight:
                     product["insight"] = insight
         except Exception as exc:  # noqa: BLE001 — картка має рендеритися і без історії
-            print(f"[history] Не вдалося побудувати підказки: {exc}", flush=True)
+            LOG.warning(f"[history] Не вдалося побудувати підказки: {exc}")
         return products
 
     def overview(self) -> dict:
@@ -373,7 +374,7 @@ class PriceHistory:
                 return {}
             return db.price_history_overview()
         except Exception as exc:  # noqa: BLE001
-            print(f"[history] Не вдалося отримати огляд: {exc}", flush=True)
+            LOG.warning(f"[history] Не вдалося отримати огляд: {exc}")
             return {}
 
     def snapshot_once(
@@ -406,7 +407,7 @@ class PriceHistory:
                         rows[row["product_key"]] = row
             except Exception as exc:  # noqa: BLE001 — один запит не зупиняє збір
                 errors += 1
-                print(f"[history] Запит «{query}» не вдався: {exc}", flush=True)
+                LOG.info(f"[history] Запит «{query}» не вдався: {exc}")
             if sleep_seconds > 0 and index + 1 < len(query_list):
                 time.sleep(sleep_seconds)
         saved = self.record_rows(list(rows.values()))
@@ -416,7 +417,7 @@ class PriceHistory:
                 if db is not None:
                     db.prune_price_snapshots()
             except Exception as exc:  # noqa: BLE001
-                print(f"[history] Не вдалося почистити старі знімки: {exc}", flush=True)
+                LOG.warning(f"[history] Не вдалося почистити старі знімки: {exc}")
         return {
             "queries": len(query_list),
             "found": len(rows),
@@ -426,7 +427,7 @@ class PriceHistory:
 
 
 def env_queries() -> list[str] | None:
-    raw = (os.getenv("HISTORY_QUERIES") or "").strip()
+    raw = config.env_history_queries()
     if not raw:
         return None
     items = [part.strip() for part in raw.split(",") if part.strip()]
@@ -434,7 +435,7 @@ def env_queries() -> list[str] | None:
 
 
 def env_interval_hours() -> float:
-    raw = (os.getenv("HISTORY_INTERVAL_HOURS") or "").strip()
+    raw = config.env_history_interval_hours()
     try:
         return max(1.0, float(raw))
     except (TypeError, ValueError):
@@ -442,7 +443,7 @@ def env_interval_hours() -> float:
 
 
 def env_initial_delay() -> float:
-    raw = (os.getenv("HISTORY_INITIAL_DELAY_SECONDS") or "").strip()
+    raw = config.env_history_initial_delay_seconds()
     try:
         return max(0.0, float(raw))
     except (TypeError, ValueError):
@@ -478,21 +479,20 @@ async def history_loop(
                 try:
                     extra = extra_queries() or []
                 except Exception as exc:  # noqa: BLE001 — додаткові запити не критичні
-                    print(f"[history] Не вдалося отримати додаткові запити: {exc}", flush=True)
+                    LOG.warning(f"[history] Не вдалося отримати додаткові запити: {exc}")
                     extra = []
                 base = list(dict.fromkeys([*base, *extra]))
             result = await asyncio.to_thread(
                 history.snapshot_once,
                 base,
             )
-            print(
+            LOG.warning(
                 "[history] Збір завершено: "
                 f"{result['queries']} запитів, {result['found']} товарів, "
                 f"{result['saved']} нових знімків, помилок: {result['errors']}",
-                flush=True,
             )
         except Exception as exc:  # noqa: BLE001 — цикл не має помирати
-            print(f"[history] Помилка циклу: {exc}", flush=True)
+            LOG.warning(f"[history] Помилка циклу: {exc}")
         await asyncio.sleep(interval * 3600)
 
 
@@ -515,7 +515,7 @@ def main() -> None:
     history = PriceHistory()
     if args.once:
         result = history.snapshot_once(queries=queries, per_query=max(1, args.limit))
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        LOG.info(json.dumps(result, ensure_ascii=False, indent=2))
         return
     asyncio.run(
         history_loop(
@@ -529,3 +529,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+LOG = get_logger(__name__)

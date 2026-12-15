@@ -11,7 +11,8 @@ import argparse
 import gzip
 import html as html_lib
 import json
-import os
+import config
+from logging_config import get_logger
 import random
 import socket
 import sys
@@ -178,14 +179,14 @@ def _bot_token() -> str:
     with _bot_token_lock:
         if _bot_token_cache is not None:
             return _bot_token_cache
-        token = (os.getenv("BOT_TOKEN") or "").strip()
+        token = config.env_bot_token()
         if not token:
             token_file = Path(__file__).resolve().parent / "bot_token.txt"
             try:
                 if token_file.exists():
                     token = token_file.read_text(encoding="utf-8-sig").strip()
             except OSError as exc:
-                print(f"[feedback] Не вдалося прочитати bot_token.txt: {exc}", flush=True)
+                LOG.warning(f"[feedback] Не вдалося прочитати bot_token.txt: {exc}")
         _bot_token_cache = token
         return token
 
@@ -207,9 +208,9 @@ def _deliver_admins(api_url: str, message: str, admins: set[int]) -> bool:
                 if 200 <= response.status < 300:
                     delivered = True
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
-            print(f"[feedback] Не вдалося повідомити {admin_id}: {exc}", flush=True)
+            LOG.warning(f"[feedback] Не вдалося повідомити {admin_id}: {exc}")
     if not delivered:
-        print("[feedback] Повідомлення не доставлено жодному адміну", flush=True)
+        LOG.info("[feedback] Повідомлення не доставлено жодному адміну")
     return delivered
 
 
@@ -365,7 +366,7 @@ def read_location(params: dict) -> dict:
     try:
         return resolve_location(lat, lon, address)
     except Exception as exc:  # noqa: BLE001 — пошук має працювати і без API відділень
-        print(f"[location] Не вдалося визначити відділення: {exc}", flush=True)
+        LOG.warning(f"[location] Не вдалося визначити відділення: {exc}")
         return {
             "lat": "",
             "lon": "",
@@ -3907,7 +3908,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 details = get_product_details(url)
             except Exception as exc:  # noqa: BLE001 — картка має працювати без деталей
-                print(f"[details] Помилка: {exc}", flush=True)
+                LOG.warning(f"[details] Помилка: {exc}")
                 details = {"ok": False, "error": "failed"}
             self._send_json(200 if details.get("ok") else 400, details)
             return
@@ -4110,7 +4111,7 @@ def _prewarm_location() -> None:
     try:
         resolve_location(None, None, "")
     except Exception as exc:  # noqa: BLE001 — прогрів не має ламати запуск сервера
-        print(f"[prewarm] Не вдалося прогріти геолокацію: {exc}", flush=True)
+        LOG.warning(f"[prewarm] Не вдалося прогріти геолокацію: {exc}")
 
 
 def _warm_popular_searches() -> None:
@@ -4125,7 +4126,7 @@ def _warm_popular_searches() -> None:
     try:
         location = resolve_location(None, None, "")
     except Exception as exc:  # noqa: BLE001 — прогрів не має ламати запуск
-        print(f"[warmup] Не вдалося визначити локацію: {exc}", flush=True)
+        LOG.warning(f"[warmup] Не вдалося визначити локацію: {exc}")
 
     queries: list[str] = []
     try:
@@ -4134,7 +4135,7 @@ def _warm_popular_searches() -> None:
             for row in STORE.top_search_queries(10)
         )
     except Exception as exc:  # noqa: BLE001
-        print(f"[warmup] Не вдалося прочитати топ запитів: {exc}", flush=True)
+        LOG.warning(f"[warmup] Не вдалося прочитати топ запитів: {exc}")
     queries.extend(WARMUP_QUERIES)
 
     seen: set[str] = set()
@@ -4149,7 +4150,7 @@ def _warm_popular_searches() -> None:
             DEFAULT_RESULT_LIMIT,
             location=location,
         ):
-            print(f"[warmup] {normalized!r}: свіжий кеш, пропускаю", flush=True)
+            LOG.info(f"[warmup] {normalized!r}: свіжий кеш, пропускаю")
             continue
         # Якщо користувач щойно шукав — поступаємося йому мережевими слотами.
         waited = 0.0
@@ -4165,12 +4166,11 @@ def _warm_popular_searches() -> None:
                 location=location,
             )
             elapsed = time.monotonic() - started
-            print(
+            LOG.info(
                 f"[warmup] {normalized!r}: {len(found)} товарів за {elapsed:.1f}s",
-                flush=True,
             )
         except Exception as exc:  # noqa: BLE001
-            print(f"[warmup] {normalized!r}: помилка {exc}", flush=True)
+            LOG.warning(f"[warmup] {normalized!r}: помилка {exc}")
         time.sleep(random.uniform(2.0, 3.0))
 
 
@@ -4188,29 +4188,30 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
 
-    raw_port = os.environ.get("PORT")
+    raw_port = config.env_port()
     port = int(raw_port) if raw_port and raw_port.isdigit() else args.port
     on_render = bool(raw_port)
 
     server = ThreadingHTTPServer((args.host, port), Handler)
     url = f"http://localhost:{port}"
-    print(f"Сервер запущено: {url}", flush=True)
+    LOG.info(f"Сервер запущено: {url}")
     threading.Thread(target=_prewarm_location, name="prewarm-location", daemon=True).start()
     threading.Thread(
         target=_warm_popular_searches, name="warmup-searches", daemon=True
     ).start()
     ip = local_ip()
     if ip and not on_render:
-        print(f"Локальна IP-адреса: http://{ip}:{port}", flush=True)
+        LOG.info(f"Локальна IP-адреса: http://{ip}:{port}")
     if not args.no_browser and not on_render:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nЗупинено.")
+        LOG.info("\nЗупинено.")
     finally:
         server.server_close()
 
 
 if __name__ == "__main__":
     main()
+LOG = get_logger(__name__)

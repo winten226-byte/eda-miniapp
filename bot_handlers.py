@@ -387,7 +387,7 @@ def register_handlers(
             else:
                 await message.answer(_lt(uid, "start_caption"), reply_markup=build_inline_kb(url, _lang(uid)))
         except Exception as exc:  # noqa: BLE001 — кнопки мають залишитися без фото
-            print(f"[start] Не вдалося надіслати фото: {exc}", flush=True)
+            LOG.warning(f"[start] Не вдалося надіслати фото: {exc}")
             await message.answer(
                 _lt(uid, "start_caption") + "\n\n" + _lt(uid, "photo_unavailable"),
                 reply_markup=build_inline_kb(url, _lang(uid)),
@@ -425,7 +425,7 @@ def register_handlers(
             # Пошук магазинів робить кілька мережевих запитів — не блокуємо бота.
             location = await asyncio.to_thread(resolve_location, lat, lon)
         except Exception as exc:  # noqa: BLE001 — гео збережено навіть без API магазинів
-            print(f"[location] Не вдалося визначити магазини: {exc}", flush=True)
+            LOG.warning(f"[location] Не вдалося визначити магазини: {exc}")
             location = {}
 
         text = _lt(message.from_user.id, "location_saved")
@@ -836,7 +836,7 @@ def register_handlers(
                 )
                 return
             except Exception as exc:  # noqa: BLE001 — старі повідомлення не редагуються
-                print(f"[feedbacks] Не вдалося змінити повідомлення: {exc}", flush=True)
+                LOG.warning(f"[feedbacks] Не вдалося змінити повідомлення: {exc}")
             await callback.message.answer(text, parse_mode="HTML", reply_markup=markup)
 
     @dp.message(Command("feedback"))
@@ -1089,4 +1089,8 @@ async def save_feedback(
         try:
             await bot.send_message(admin_id, notification, parse_mode="HTML")
         except Exception as exc:  # noqa: BLE001 — один адмін не блокує інших
-            print(f"[feedback] Не вдалося повідомити {admin_id}: {exc}", flush=True)
+            LOG.warning(f"[feedback] Не вдалося повідомити {admin_id}: {exc}")
+
+from logging_config import get_logger
+
+LOG = get_logger(__name__)
