@@ -93,7 +93,12 @@ def _cached(key: tuple, producer: Callable[[], Any]) -> Any:
 
 
 ATB_MS_ID, ATB_MS_KEY = "11280", "8a3d26adf4277edad53bff5b966f445c"
-VARUS_MS_ID, VARUS_MS_KEY = "12138", "468671b168b5ec56b8c34d458bf03f1b"
+# Варус періодично змінює apiKey у своєму фронтенді; застарілий ключ віддає
+# 404 на api.multisearch.io, через що пошук хибно показував «не вдалося
+# завантажити список товарів». Працюючий ключ беремо з конфігу сайту й
+# кешуємо до кінця доби (див. _varus_multisearch_key).
+VARUS_MS_ID = "12138"
+VARUS_MS_KEY = "177bd4f7593c0ab03369b1890606a63a"
 VARUS_SHOP_ID, VARUS_REGION_ID = 1, 1
 # Варус віддає понад 300 ID на широкі запити (сир, молоко), тож на повний
 # пошук забираємо всі доступні позиції. Це стеля безпеки, а не ціль: зазвичай
@@ -1522,6 +1527,31 @@ def _format_weight(value) -> str:
     return f"{amount:g} г"
 
 
+def _varus_multisearch_key() -> str:
+    """Актуальний apiKey Варуса з конфігу сайту (кешується до півночі).
+
+    Якщо сайт тимчасово недоступний — лишаємося на останньому відомому ключі.
+    """
+    def load() -> str:
+        try:
+            resp = get(
+                "https://varus.ua/",
+                headers={**HEADERS, "Accept": "text/html"},
+                timeout=VARUS_ID_TIMEOUT,
+            )
+            match = re.search(
+                r'"multisearch"\s*:\s*\{[^}]*?"apiKey"\s*:\s*"([0-9a-f]{32})"',
+                resp.text,
+            )
+            if match:
+                return match.group(1)
+        except Exception as exc:  # noqa: BLE001 — працюємо з резервним ключем
+            print(f"[varus] Не вдалося оновити apiKey: {exc}", flush=True)
+        return VARUS_MS_KEY
+
+    return str(_cached(("varus_multisearch_key",), load) or VARUS_MS_KEY)
+
+
 def _varus_fetch_ids_page(
     query: str, offset: int, page_size: int
 ) -> tuple[list[str], Optional[int]]:
@@ -1530,7 +1560,7 @@ def _varus_fetch_ids_page(
         "https://api.multisearch.io/",
         params={
             "id": VARUS_MS_ID,
-            "key": VARUS_MS_KEY,
+            "key": _varus_multisearch_key(),
             "query": query,
             "lang": "uk",
             "categories": "0",
@@ -2246,7 +2276,9 @@ def _search_cache_key(
     # limit і режим фільтрації згортаємо в «магазини», щоб маленький
     # інлайн-пошук не витісняв повний результат на 300 товарів.
     scope = f"{stores}|limit={int(limit)}|filter={filter_mode}"
-    return f"v3|{query}|{_location_cache_key(location)}|{scope}"
+    # v4: Варус змінив multisearch apiKey; старі часткові добові записи v3
+    # ще можуть містити хибне «не вдалося завантажити список товарів».
+    return f"v4|{query}|{_location_cache_key(location)}|{scope}"
 
 
 def search_cache_fresh(
