@@ -408,15 +408,15 @@ def search_sales(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="????? ????????????? ?????????")
-    parser.add_argument("query", help="????????? ?????")
+    parser = argparse.ArgumentParser(description="Пошук продуктів у супермаркетах")
+    parser.add_argument("query", help="Пошуковий запит")
     parser.add_argument("--limit", type=int, default=20)
     parser.add_argument("--store", action="append", default=None)
     args = parser.parse_args()
     products, errors = find_products(args.query, args.store, args.limit)
     print(json.dumps([p.to_dict() for p in products], ensure_ascii=False, indent=2))
     for idx, item in enumerate(products, 1):
-        up = f" ?{item.old_price:.2f}" if item.old_price else ""
-        print(f"{idx}. [{item.store}] {item.name} ? {item.price:.2f} ???{up}")
+        up = f" (було {item.old_price:.2f})" if item.old_price else ""
+        print(f"{idx}. [{item.store}] {item.name} — {item.price:.2f} грн{up}")
     if errors:
-        print("???????:", errors)
+        print("Помилки:", errors)
