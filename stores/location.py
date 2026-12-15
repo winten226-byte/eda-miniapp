@@ -22,6 +22,7 @@ from .core import (
     _nearest_item,
     distance_km,
     get,
+    post,
 )
 
 LOG = get_logger(__name__)

@@ -42,6 +42,7 @@ from .core import (
     StorePartialError,
     _session,
     _to_float,
+    extract_weight,
     get,
     make_product,
 )
