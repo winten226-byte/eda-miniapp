@@ -37,9 +37,9 @@ def split_words(text: str) -> list[str]:
 def same_stem(word: str, other: str) -> bool:
     if not word or not other:
         return False
-    if word.startswith("╨╛╨│") and other.startswith("╨╛╨│"):
+    if word.startswith("ог") and other.startswith("ог"):
         return True
-    if word.startswith("╤Б╨╕╤А") and other.startswith("╤Б╨╕╤А"):
+    if word.startswith("сир") and other.startswith("сир"):
         return True
     common = 0
     for left, right in zip(word, other):
@@ -70,17 +70,17 @@ def contains_query(name: str, query: str) -> bool:
 
 
 NON_FOOD_MARKERS = (
-    "╨╝╨╕╨╗╨╛",
-    "╤И╨░╨╝╨┐╤Г╨╜╤М",
-    "╨║╤А╨╡╨╝ ╨┤╨╗╤П",
-    "╨│╨╡╨╗╤М ╨┤╨╗╤П",
-    "╨╖╨░╤Б╤Ц╨▒ ╨┤╨╗╤П",
-    "╨┐╤А╨░╨╗╤М╨╜╨╕╨╣ ╨┐╨╛╤А╨╛╤И╨╛╨║",
-    "╨╖╤Г╨▒╨╜╨░ ╨┐╨░╤Б╤В╨░",
-    "╨┤╨╡╨╖╨╛╨┤╨╛╤А╨░╨╜╤В",
-    "╤В╤Г╨░╨╗╨╡╤В╨╜╨╕╨╣ ╨┐╨░╨┐╤Ц╤А",
-    "╤Б╨╡╤А╨▓╨╡╤В╨║╨╕",
-    "╨┐╨░╨║╨╡╤В╨╕ ╨┤╨╗╤П",
+    "мило",
+    "шампунь",
+    "крем для",
+    "гель для",
+    "засіб для",
+    "пральний порошок",
+    "зубна паста",
+    "дезодорант",
+    "туалетний папір",
+    "серветки",
+    "пакети для",
 )
 
 
@@ -97,7 +97,7 @@ _PRODUCT_FIELDS = tuple(field.name for field in fields(Product))
 
 
 def _location_cache_key(location: dict | None) -> str:
-    """╨б╤В╨░╨▒╤Ц╨╗╤М╨╜╨╕╨╣ ╤А╤П╨┤╨╛╨║ ╨╗╨╛╨║╨░╤Ж╤Ц╤Ч ╨┤╨╗╤П ╨║╨╗╤О╤З╨░ ╨║╨╡╤И╤Г (╨▒╨╡╨╖ ╨║╨╛╨╛╤А╨┤╨╕╨╜╨░╤В)."""
+    """Стабільний рядок локації для ключа кешу (без координат)."""
     loc = location or {}
     branch_ids = [
         str(item["branch_id"])
@@ -126,11 +126,11 @@ def _search_cache_key(
     location: dict | None,
 ) -> str:
     stores = ",".join(sorted(store_keys))
-    # limit ╤Ц ╤А╨╡╨╢╨╕╨╝ ╤Д╤Ц╨╗╤М╤В╤А╨░╤Ж╤Ц╤Ч ╨╖╨│╨╛╤А╤В╨░╤Ф╨╝╨╛ ╨▓ ┬л╨╝╨░╨│╨░╨╖╨╕╨╜╨╕┬╗, ╤Й╨╛╨▒ ╨╝╨░╨╗╨╡╨╜╤М╨║╨╕╨╣
-    # ╤Ц╨╜╨╗╨░╨╣╨╜-╨┐╨╛╤И╤Г╨║ ╨╜╨╡ ╨▓╨╕╤В╤Ц╤Б╨╜╤П╨▓ ╨┐╨╛╨▓╨╜╨╕╨╣ ╤А╨╡╨╖╤Г╨╗╤М╤В╨░╤В ╨╜╨░ 300 ╤В╨╛╨▓╨░╤А╤Ц╨▓.
+    # limit і режим фільтрації згортаємо в «магазини», щоб маленький
+    # інлайн-пошук не витісняв повний результат на 300 товарів.
     scope = f"{stores}|limit={int(limit)}|filter={filter_mode}"
-    # v4: ╨Т╨░╤А╤Г╤Б ╨╖╨╝╤Ц╨╜╨╕╨▓ multisearch apiKey; ╤Б╤В╨░╤А╤Ц ╤З╨░╤Б╤В╨║╨╛╨▓╤Ц ╨┤╨╛╨▒╨╛╨▓╤Ц ╨╖╨░╨┐╨╕╤Б╨╕ v3
-    # ╤Й╨╡ ╨╝╨╛╨╢╤Г╤В╤М ╨╝╤Ц╤Б╤В╨╕╤В╨╕ ╤Е╨╕╨▒╨╜╨╡ ┬л╨╜╨╡ ╨▓╨┤╨░╨╗╨╛╤Б╤П ╨╖╨░╨▓╨░╨╜╤В╨░╨╢╨╕╤В╨╕ ╤Б╨┐╨╕╤Б╨╛╨║ ╤В╨╛╨▓╨░╤А╤Ц╨▓┬╗.
+    # v4: Варус змінив multisearch apiKey; старі часткові добові записи v3
+    # ще можуть містити хибне «не вдалося завантажити список товарів».
     return f"v4|{query}|{_location_cache_key(location)}|{scope}"
 
 
@@ -142,7 +142,7 @@ def search_cache_fresh(
     filter_mode: str = "auto",
     location: dict | None = None,
 ) -> bool:
-    """╨з╨╕ ╨╝╨░╤Ф ╤Ж╨╡╨╣ ╨╖╨░╨┐╨╕╤В ╤Б╨▓╤Ц╨╢╨╕╨╣ ╤А╨╡╨╖╤Г╨╗╤М╤В╨░╤В ╤Г ╨┤╨╡╨╜╨╜╨╛╨╝╤Г ╨║╨╡╤И╤Ц (╨▒╨╡╨╖ ╨┐╨╛╤И╤Г╨║╤Г)."""
+    """Чи має цей запит свіжий результат у денному кеші (без пошуку)."""
     normalized = normalize_query(query) or str(query or "").strip()
     if not normalized:
         return False
@@ -152,7 +152,7 @@ def search_cache_fresh(
     )
     try:
         return get_search_cache().is_fresh(key)
-    except Exception:  # noqa: BLE001 тАФ ╨┐╤А╨╛╨│╤А╤Ц╨▓ ╨╜╨╡ ╨╝╨░╤Ф ╨╗╨░╨╝╨░╤В╨╕╤Б╤П
+    except Exception:  # noqa: BLE001 — прогрів не має ламатися
         return False
 
 
@@ -194,7 +194,7 @@ def _find_products_uncached(
     filter_mode: str,
     location: dict | None,
 ) -> tuple[list[Product], list[tuple[str, str]]]:
-    """╨Я╨╛╨▓╨╜╨╕╨╣ ╨┐╨╛╤И╤Г╨║ ╨┐╨╛ ╨╝╨╡╤А╨╡╨╢╨░╤Е ╨▒╨╡╨╖ ╨║╨╡╤И╤Г (╨▓╨╕╨║╨╗╨╕╨║╨░╤Ф╤В╤М╤Б╤П ╨╗╨╕╤И╨╡ ╨╜╨░ MISS)."""
+    """Повний пошук по мережах без кешу (викликається лише на MISS)."""
     all_products: list[Product] = []
     errors: list[tuple[str, str]] = []
     loc = location or {}
@@ -208,7 +208,7 @@ def _find_products_uncached(
         if branch_info.get("branch_id"):
             branch_ids = [branch_info["branch_id"]]
 
-    # ╨з╨░╤Б╤В╨║╨╛╨▓╤Ц ╤А╨╡╨╖╤Г╨╗╤М╤В╨░╤В╨╕ ╨┐╨╡╤А╨╡╨┤╨░╤Ф╨╝╨╛ ╤А╨░╨╖╨╛╨╝ ╤Ц╨╖ ╨┐╨╛╨┐╨╡╤А╨╡╨┤╨╢╨╡╨╜╨╜╤П╨╝, ╨░ ╨╜╨╡ ╨╝╨╛╨▓╤З╨║╨╕.
+    # Часткові результати передаємо разом із попередженням, а не мовчки.
     store_errors: dict[str, str] = {}
 
     def load_store(key: str) -> list[Product]:
@@ -229,12 +229,12 @@ def _find_products_uncached(
                         for future in futures:
                             try:
                                 parts.append(future.result())
-                            except Exception:  # noqa: BLE001 тАФ ╤А╨╡╤И╤В╨░ ╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╤М ╨╝╨░╤Ф ╨┐╤А╨░╤Ж╤О╨▓╨░╤В╨╕
+                            except Exception:  # noqa: BLE001 — решта відділень має працювати
                                 continue
                     products = [product for part in parts for product in part]
             else:
-                # ╨Т╨░╤А╤Г╤Б ╨╝╨░╤Ф ╨▒╤Ц╨╗╤М╤И╨╡ ╤В╨╛╨▓╨░╤А╤Ц╨▓, ╨╜╤Ц╨╢ ╤В╨╕╨┐╨╛╨▓╨╕╨╣ ╨╗╤Ц╨╝╤Ц╤В ╨╜╨░ ╨╝╨░╨│╨░╨╖╨╕╨╜, ╤В╨╛╨╢
-                # ╨╜╨░ ╨┐╨╛╨▓╨╜╨╕╨╣ ╨┐╨╛╤И╤Г╨║ ╨┤╨╛╨▒╨╕╤А╨░╤Ф╨╝╨╛ ╨▓╤Б╤Ц ╨┤╨╛╤Б╤В╤Г╨┐╨╜╤Ц ID ╨┤╨╛ ╨▒╨╡╨╖╨┐╨╡╤З╨╜╨╛╤Ч ╤Б╤В╨╡╨╗╤Ц.
+                # Варус має більше товарів, ніж типовий ліміт на магазин, тож
+                # на повний пошук добираємо всі доступні ID до безпечної стелі.
                 store_limit = limit
                 if key == "varus" and limit >= VARUS_FULL_THRESHOLD:
                     store_limit = max(limit, VARUS_FULL_LIMIT)
@@ -243,20 +243,20 @@ def _find_products_uncached(
             elapsed = time.monotonic() - started
             store_errors[key] = str(exc)
             LOG.info(
-                f"[search] {store_name} {query!r}: ╤З╨░╤Б╤В╨║╨╛╨▓╨╛ {len(exc.products)} "
-                f"╨╖╨░ {elapsed:.1f}s тАФ {exc}",
+                f"[search] {store_name} {query!r}: частково {len(exc.products)} "
+                f"за {elapsed:.1f}s — {exc}",
             )
             return exc.products
         except Exception as exc:
             elapsed = time.monotonic() - started
             LOG.warning(
-                f"[search] {store_name} {query!r}: ╨┐╨╛╨╝╨╕╨╗╨║╨░ ╨╖╨░ {elapsed:.1f}s тАФ "
+                f"[search] {store_name} {query!r}: помилка за {elapsed:.1f}s — "
                 f"{type(exc).__name__}: {exc}",
             )
             raise
         elapsed = time.monotonic() - started
         LOG.info(
-            f"[search] {store_name} {query!r}: {len(products)} ╨╖╨░ {elapsed:.1f}s",
+            f"[search] {store_name} {query!r}: {len(products)} за {elapsed:.1f}s",
         )
         return products
 
@@ -264,9 +264,9 @@ def _find_products_uncached(
         max_workers=max(1, min(MAX_STORE_WORKERS, len(store_keys)))
     )
     futures = {executor.submit(load_store, key): key for key in store_keys}
-    # ╨з╨╡╨║╨░╤Ф╨╝╨╛ ╨▓╤Б╤Ц ╨╝╨░╨│╨░╨╖╨╕╨╜╨╕ ╨┤╨╛ ╨║╤Ц╨╜╤Ж╤П: ╨║╤А╨░╤Й╨╡ ╨┤╨╛╨▓╤И╨╕╨╣, ╨░╨╗╨╡ ╨┐╨╛╨▓╨╜╨╕╨╣ ╤А╨╡╨╖╤Г╨╗╤М╤В╨░╤В, ╨╜╤Ц╨╢
-    # ╨╛╨▒╤А╤Ц╨╖╨░╤В╨╕ ╨┐╨╛╤И╤Г╨║ ╨╖╨░ ╤З╨░╤Б╨╛╨╝ ╤Ц ╨▓╤В╤А╨░╤В╨╕╤В╨╕ ╤В╨╛╨▓╨░╤А╨╕. ╨и╨▓╨╕╨┤╨║╤Ц╤Б╤В╤М ╨┤╨░╤О╤В╤М ╨┐╨░╤А╨░╨╗╨╡╨╗╤М╨╜╤Ц╤Б╤В╤М
-    # ╤В╨░ ╨║╨╡╤И, ╨░ ╨╜╨╡ ╤И╤В╤Г╤З╨╜╨╕╨╣ ╨┤╨╡╨┤╨╗╨░╨╣╨╜.
+    # Чекаємо всі магазини до кінця: краще довший, але повний результат, ніж
+    # обрізати пошук за часом і втратити товари. Швидкість дають паралельність
+    # та кеш, а не штучний дедлайн.
     try:
         for future in as_completed(futures):
             key = futures[future]
@@ -283,9 +283,9 @@ def _find_products_uncached(
     finally:
         executor.shutdown(wait=True)
 
-    # ╨Ф╨╡╤П╨║╤Ц ╨╝╨╡╤А╨╡╨╢╤Ц (╨в╤А╨░╤И) ╨╝╨░╤О╤В╤М ╨║╤Ц╨╗╤М╨║╨░ ╨║╨░╤А╤В╨╛╨║-╨┤╤Г╨▒╨╗╤Ц╨▓ ╨╜╨░ ╨╛╨┤╨╕╨╜ ╤В╨╛╨▓╨░╤А ╤Ц╨╖ ╤А╤Ц╨╖╨╜╨╕╨╝╨╕
-    # ╤Ж╤Ц╨╜╨░╨╝╨╕. ╨б╤Е╨╗╨╛╨┐╤Г╤Ф╨╝╨╛ ╨╛╨┤╨╜╨░╨║╨╛╨▓╤Ц ╨╜╨░╨╖╨▓╨░+╨▓╨░╨│╨░ ╨▓ ╨╛╨┤╨╕╨╜ ╤В╨╛╨▓╨░╤А ╤Ц ╨▒╨╡╤А╨╡╨╝╨╛ ╨╜╨░╨╣╨╜╨╕╨╢╤З╤Г
-    # ╤Ж╤Ц╨╜╤Г, ╤Й╨╛╨▒ ╤Г ╤Б╨┐╨╕╤Б╨║╤Г ╨╜╨╡ ╨▒╤Г╨╗╨╛ ┬л╨╛╨┤╨╜╨░╨║╨╛╨▓╨╕╤Е┬╗ ╨┐╨╛╨╖╨╕╤Ж╤Ц╨╣ ╤Ц╨╖ ╤А╤Ц╨╖╨╜╨╕╨╝╨╕ ╤Ж╤Ц╨╜╨░╨╝╨╕.
+    # Деякі мережі (Траш) мають кілька карток-дублів на один товар із різними
+    # цінами. Схлопуємо однакові назва+вага в один товар і беремо найнижчу
+    # ціну, щоб у списку не було «однакових» позицій із різними цінами.
     by_content: dict[tuple[str, str, str], Product] = {}
     content_order: list[tuple[str, str, str]] = []
     for product in all_products:
@@ -313,9 +313,9 @@ def _find_products_uncached(
     elif filter_mode == "strict":
         filtered = [p for p in unique if is_relevant(p.name, query)]
     else:
-        # ┬лauto┬╗ ╨┤╨╛╨▓╤Ц╤А╤П╤Ф ╨┐╨╛╤И╤Г╨║╤Г ╨╝╨░╨│╨░╨╖╨╕╨╜╤Г ╨╣ ╨╜╨╡ ╨▓╤Ц╨┤╨║╨╕╨┤╨░╤Ф ╤В╨╛╨▓╨░╤А╨╕, ╨┤╨╡ ╨║╨╗╤О╤З╨╛╨▓╨╡
-        # ╤Б╨╗╨╛╨▓╨╛ ╤Б╤В╨╛╤Ч╤В╤М ╨╜╨╡ ╨┐╨╡╤А╤И╨╕╨╝ (╤А╨╛╤Б╨╗╨╕╨╜╨╜╤Ц ╨╜╨░╨┐╨╛╤Ч, ╨╖╨│╤Г╤Й╨╡╨╜╨╡ ╨╝╨╛╨╗╨╛╨║╨╛ ╤В╨╛╤Й╨╛).
-        # ╨Я╤А╨╕╨▒╨╕╤А╨░╤Ф╨╝╨╛ ╨╗╨╕╤И╨╡ ╨╛╤З╨╡╨▓╨╕╨┤╨╜╨╛ ╨╜╨╡ ╨┐╤А╨╛╨┤╤Г╨║╤В╨╛╨▓╤Ц ╨┐╨╛╨╖╨╕╤Ж╤Ц╤Ч.
+        # «auto» довіряє пошуку магазину й не відкидає товари, де ключове
+        # слово стоїть не першим (рослинні напої, згущене молоко тощо).
+        # Прибираємо лише очевидно не продуктові позиції.
         filtered = [
             p for p in unique if not looks_non_food(p.name, query)
         ]
@@ -350,8 +350,8 @@ def find_products(
         products, errors = _find_products_uncached(
             normalized, store_keys, safe_limit, filter_mode, location
         )
-        # ╨а╨╛╤Б╤Ц╨╣╤Б╤М╨║╨╕╨╣/╨╜╨╡╨▓╨┤╨░╨╗╨╕╨╣ ╨▓╨░╤А╤Ц╨░╨╜╤В ╤Ц╨╜╨╛╨┤╤Ц ╨╜╨╡ ╨╖╨╜╨░╤Е╨╛╨┤╨╕╤В╤М╤Б╤П ╨▓ ╨║╨░╤В╨░╨╗╨╛╨╖╤Ц ╨╝╨╡╤А╨╡╨╢╤Ц.
-        # ╨в╨╛╨┤╤Ц ╨┐╤А╨╛╨▒╤Г╤Ф╨╝╨╛ ╨╛╤З╨╕╤Й╨╡╨╜╨╕╨╣ ╨╛╤А╨╕╨│╤Ц╨╜╨░╨╗, ╨░╨╗╨╡ ╨╗╨╕╤И╨╡ ╨┐╨╛╨║╨╕ ╨╜╨╡ ╨▓╨╕╤З╨╡╤А╨┐╨░╨╜╨╛ ╨▒╤О╨┤╨╢╨╡╤В.
+        # Російський/невдалий варіант іноді не знаходиться в каталозі мережі.
+        # Тоді пробуємо очищений оригінал, але лише поки не вичерпано бюджет.
         if not products and time.monotonic() - started < SEARCH_BUDGET * 0.6:
             for variant in search_variants(original)[1:]:
                 if not variant or variant == normalized:
@@ -365,8 +365,8 @@ def find_products(
                     break
         payload = _serialize_search(products, errors)
         if errors:
-            # ╨з╨░╤Б╤В╨║╨╛╨▓╨╕╨╣ ╤А╨╡╨╖╤Г╨╗╤М╤В╨░╤В (╨╝╨╡╤А╨╡╨╢╨░ ╨╜╨╡ ╨▓╤Ц╨┤╨┐╨╛╨▓╤Ц╨╗╨░) ╨╜╨╡ ┬л╨╖╨░╨╗╨╕╨┐╨░╤Ф┬╗ ╨┤╨╛ ╨┐╤Ц╨▓╨╜╨╛╤З╤Ц:
-            # ╤З╨╡╤А╨╡╨╖ ╨║╤Ц╨╗╤М╨║╨░ ╤Е╨▓╨╕╨╗╨╕╨╜ ╨╖╨░╨┐╨╕╤В ╨┐╨╛╨▓╤В╨╛╤А╨╕╤В╤М╤Б╤П ╨╣ ╨┤╨╛╨▒╤А╨░╤В╨╕╨╝╨╡ ╨┤╨░╨╜╤Ц.
+            # Частковий результат (мережа не відповіла) не «залипає» до півночі:
+            # через кілька хвилин запит повториться й добратиме дані.
             payload["soft_until"] = time.time() + PARTIAL_CACHE_SECONDS
         return payload
 
@@ -378,15 +378,15 @@ def find_products(
 
 
 SALE_CATEGORIES: dict[str, tuple[str, str]] = {
-    "all": ("╨Т╤Б╤Ц ╤В╨╛╨▓╨░╤А╨╕", "╨┐╤А╨╛╨┤╤Г╨║╤В"),
-    "dairy": ("╨Ь╨╛╨╗╨╛╤З╨╜╤Ц ╨┐╤А╨╛╨┤╤Г╨║╤В╨╕", "╨╝╨╛╨╗╨╛╨║╨╛"),
-    "meat": ("╨Ь'╤П╤Б╨╛ ╤В╨░ ╨┐╤В╨╕╤Ж╤П", "╨╝'╤П╤Б╨╛"),
-    "bakery": ("╨е╨╗╤Ц╨▒ ╤В╨░ ╨▓╨╕╨┐╤Ц╤З╨║╨░", "╤Е╨╗╤Ц╨▒"),
-    "fruits": ("╨д╤А╤Г╨║╤В╨╕", "╤П╨▒╨╗╤Г╨║╨░"),
-    "vegetables": ("╨Ю╨▓╨╛╤З╤Ц", "╨┐╨╛╨╝╤Ц╨┤╨╛╤А╨╕"),
-    "drinks": ("╨Э╨░╨┐╨╛╤Ч", "╤Б╤Ц╨║"),
-    "sweets": ("╨б╨╛╨╗╨╛╨┤╨║╨╡", "╤Ж╤Г╨║╨╡╤А╨║╨╕"),
-    "alcohol": ("╨Р╨╗╨║╨╛╨│╨╛╨╗╤М", "╨░╨╗╨║╨╛╨│╨╛╨╗╤М"),
+    "all": ("Всі товари", "продукт"),
+    "dairy": ("Молочні продукти", "молоко"),
+    "meat": ("М'ясо та птиця", "м'ясо"),
+    "bakery": ("Хліб та випічка", "хліб"),
+    "fruits": ("Фрукти", "яблука"),
+    "vegetables": ("Овочі", "помідори"),
+    "drinks": ("Напої", "сік"),
+    "sweets": ("Солодке", "цукерки"),
+    "alcohol": ("Алкоголь", "алкоголь"),
 }
 
 
@@ -397,10 +397,10 @@ def search_sales(
     *,
     location: dict | None = None,
 ) -> tuple[list[Product], list[tuple[str, str]]]:
-    """╨в╨╛╨▓╨░╤А╨╕ ╨╖╨░ ╨░╨║╤Ж╤Ц╤Ф╤О ╤Г ╨▓╨╕╨▒╤А╨░╨╜╤Ц╨╣ ╨║╨░╤В╨╡╨│╨╛╤А╤Ц╤Ч."""
+    """Товари за акцією у вибраній категорії."""
     _, query = SALE_CATEGORIES.get(category, SALE_CATEGORIES["all"])
     products, errors = find_products(
-        query or "╨┐╤А╨╛╨┤╤Г╨║╤В", store_keys, limit, filter_mode="all", location=location
+        query or "продукт", store_keys, limit, filter_mode="all", location=location
     )
     sales = [p for p in products if p.on_sale or p.old_price]
     sales.sort(key=lambda p: (-p.discount_percent, p.price))

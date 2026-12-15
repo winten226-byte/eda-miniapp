@@ -29,7 +29,7 @@ LOG = get_logger(__name__)
 
 
 def get_silpo_branches() -> list[dict]:
-    """╨б╨┐╨╕╤Б╨╛╨║ ╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╤М ╨б╤Ц╨╗╤М╨┐╨╛ ╨╖ ╨║╨╛╨╛╤А╨┤╨╕╨╜╨░╤В╨░╨╝╨╕ (╨║╨╡╤И ╨┤╨╛ ╨║╨╕╤Ч╨▓╤Б╤М╨║╨╛╤Ч ╨┐╤Ц╨▓╨╜╨╛╤З╤Ц)."""
+    """Список відділень Сільпо з координатами (кеш до київської півночі)."""
 
     def load() -> list[dict]:
         resp = get(
@@ -53,8 +53,8 @@ def get_silpo_branches() -> list[dict]:
                     "address": str(row.get("addressFull") or ""),
                     "latitude": lat,
                     "longitude": lon,
-                    # ╨г ╤З╨░╤Б╤В╨╕╨╜╨╕ ╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╤М ╨╜╨╡╨╝╨░╤Ф ╨╛╨╜╨╗╨░╨╣╨╜-╨║╨░╤В╨░╨╗╨╛╨│╤Г (╨┐╨╛╤А╨╛╨╢╨╜╤Ц /products).
-                    # hasPickup тАФ ╨╛╨╖╨╜╨░╨║╨░ ╤В╨╛╨│╨╛, ╤Й╨╛ ╨║╨░╤В╨░╨╗╨╛╨│ ╤Ж╤М╨╛╨│╨╛ ╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╨╜╤П ╤Ф.
+                    # У частини відділень немає онлайн-каталогу (порожні /products).
+                    # hasPickup — ознака того, що каталог цього відділення є.
                     "has_pickup": bool(row.get("hasPickup")),
                 }
             )
@@ -64,11 +64,11 @@ def get_silpo_branches() -> list[dict]:
 
 
 def nearest_silpo_branches(lat: float, lon: float, count: int = 3) -> list[dict]:
-    """╨Ъ╤Ц╨╗╤М╨║╨░ ╨╜╨░╨╣╨▒╨╗╨╕╨╢╤З╨╕╤Е ╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╤М ╨б╤Ц╨╗╤М╨┐╨╛, ╨▓╤Ц╨┤╤Б╨╛╤А╤В╨╛╨▓╨░╨╜╨╕╤Е ╨╖╨░ ╨▓╤Ц╨┤╤Б╤В╨░╨╜╨╜╤О."""
+    """Кілька найближчих відділень Сільпо, відсортованих за відстанню."""
     branches = get_silpo_branches()
     if not branches:
         return []
-    # ╨Т╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╨╜╤П ╨▒╨╡╨╖ hasPickup ╤З╨░╤Б╤В╨╛ ╨╝╨░╤О╤В╤М ╨┐╨╛╤А╨╛╨╢╨╜╤Ц╨╣ ╨║╨░╤В╨░╨╗╨╛╨│ ╤В╨╛╨▓╨░╤А╤Ц╨▓.
+    # Відділення без hasPickup часто мають порожній каталог товарів.
     candidates = [item for item in branches if item.get("has_pickup")] or branches
     nearest = sorted(
         candidates,
@@ -85,13 +85,13 @@ def nearest_silpo_branches(lat: float, lon: float, count: int = 3) -> list[dict]
 
 
 def nearest_silpo_branch(lat: float, lon: float) -> dict | None:
-    """╨Э╨░╨╣╨▒╨╗╨╕╨╢╤З╨╡ ╨┤╨╛ ╤В╨╛╤З╨║╨╕ ╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╨╜╤П ╨б╤Ц╨╗╤М╨┐╨╛ (╤Б╤Г╨╝╤Ц╤Б╨╜╨╕╨╣ ╨▓╨░╤А╤Ц╨░╨╜╤В)."""
+    """Найближче до точки відділення Сільпо (сумісний варіант)."""
     branches = nearest_silpo_branches(lat, lon, 1)
     return branches[0] if branches else None
 
 
 def find_silpo_branch_by_address(text: str) -> dict | None:
-    """╨У╤А╤Г╨▒╨╕╨╣ ╨┐╨╛╤И╤Г╨║ ╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╨╜╤П ╨╖╨░ ╨▓╨▓╨╡╨┤╨╡╨╜╨╕╨╝ ╤В╨╡╨║╤Б╤В╨╛╨╝ ╨░╨┤╤А╨╡╤Б╨╕/╤А╨░╨╣╨╛╨╜╤Г."""
+    """Грубий пошук відділення за введеним текстом адреси/району."""
     words = [w for w in re.findall(r"[^\W\d_]+", str(text).lower(), re.UNICODE) if len(w) >= 3]
     if not words:
         return None
@@ -107,7 +107,7 @@ def find_silpo_branch_by_address(text: str) -> dict | None:
 
 
 def get_atb_cities() -> list[dict]:
-    """╨Ь╤Ц╤Б╤В╨░ ╨Р╨в╨С ╨╖ ╨║╨╛╨╛╤А╨┤╨╕╨╜╨░╤В╨░╨╝╨╕ тАФ ╨┐╨╛╤В╤А╤Ц╨▒╨╜╤Ц, ╤Й╨╛╨▒ ╨▓╨╕╨▒╤А╨░╤В╨╕ cityid ╨╖╨░ ╨│╨╡╨╛."""
+    """Міста АТБ з координатами — потрібні, щоб вибрати cityid за гео."""
 
     def load() -> list[dict]:
         resp = get(ATB_HOME_URL)
@@ -131,17 +131,17 @@ def get_atb_cities() -> list[dict]:
 
 
 def get_atb_nearby_stores(lat: float, lon: float, count: int = 1) -> list[dict]:
-    """╨Ь╨░╨│╨░╨╖╨╕╨╜╨╕ ╨Р╨в╨С ╨┐╨╛╨▒╨╗╨╕╨╖╤Г ╤В╨╛╤З╨║╨╕: id ╨╝╨░╨│╨░╨╖╨╕╨╜╨░ ╤Б╨░╨╝╨╡ ╤В╨╛╨╣, ╤Й╨╛ ╤В╤А╨╡╨▒╨░ ╨▓ location."""
+    """Магазини АТБ поблизу точки: id магазина саме той, що треба в location."""
 
     def load() -> list[dict]:
         cities = get_atb_cities()
-        # ╨Э╨░ ╨╝╨╡╨╢╤Ц ╨╝╤Ц╤Б╤В ╨╜╨░╨╣╨▒╨╗╨╕╨╢╤З╨╡ ╨╖╨░ ╨║╨╛╨╛╤А╨┤╨╕╨╜╨░╤В╨░╨╝╨╕ ╨╝╤Ц╤Б╤В╨╛ ╨╝╨╛╨╢╨╡ ╨┐╨╛╨▓╨╡╤А╨╜╤Г╤В╨╕ ╨┐╨╛╤А╨╛╨╢╨╜╤Ц╨╣
-        # ╤Б╨┐╨╕╤Б╨╛╨║, ╤В╨╛╨╝╤Г ╨┐╤А╨╛╨▒╤Г╤Ф╨╝╨╛ ╨║╤Ц╨╗╤М╨║╨░ ╨╜╨░╨╣╨▒╨╗╨╕╨╢╤З╨╕╤Е cityid ╨┐╨╛ ╤З╨╡╤А╨╖╤Ц.
+        # На межі міст найближче за координатами місто може повернути порожній
+        # список, тому пробуємо кілька найближчих cityid по черзі.
         candidates = sorted(
             cities,
             key=lambda city: distance_km(lat, lon, city["latitude"], city["longitude"]),
         )
-        # ╨С╨╛╤В ╨╛╤А╤Ц╤Ф╨╜╤В╨╛╨▓╨░╨╜╨╕╨╣ ╨╜╨░ ╨Ъ╨╕╤Ч╨▓: ╤Б╨┐╨╡╤А╤И╤Г ╨┐╤А╨╛╨▒╤Г╤Ф╨╝╨╛ ╤Б╨░╨╝╨╡ ╨╣╨╛╨│╨╛ cityid.
+        # Бот орієнтований на Київ: спершу пробуємо саме його cityid.
         if distance_km(lat, lon, *KYIV_CENTER) <= 60:
             candidates.sort(key=lambda city: city["id"] != "395")
         candidates = candidates[:5] or [{"id": "395"}]
@@ -164,7 +164,7 @@ def get_atb_nearby_stores(lat: float, lon: float, count: int = 1) -> list[dict]:
                     headers=headers,
                 )
                 payload = resp.json()
-            except Exception as exc:  # noqa: BLE001 тАФ ╨┐╤А╨╛╨▒╤Г╤Ф╨╝╨╛ ╨╜╨░╤Б╤В╤Г╨┐╨╜╨╡ ╨╝╤Ц╤Б╤В╨╛
+            except Exception as exc:  # noqa: BLE001 — пробуємо наступне місто
                 LOG.info(f"[atb] cityid {city['id']}: {exc}")
                 continue
             if str(payload.get("res")) not in {"1", "True"} or not payload.get("coordinates"):
@@ -206,7 +206,7 @@ def get_atb_nearby_stores(lat: float, lon: float, count: int = 1) -> list[dict]:
 
 
 def get_varus_shops() -> list[dict]:
-    """╨б╨┐╨╕╤Б╨╛╨║ ╨╝╨░╨│╨░╨╖╨╕╨╜╤Ц╨▓ ╨Т╨░╤А╤Г╤Б╨░ ╨╖ Elasticsearch ╤Б╨░╨╣╤В╤Г (╨║╨╡╤И╤Г╤Ф╤В╤М╤Б╤П)."""
+    """Список магазинів Варуса з Elasticsearch сайту (кешується)."""
 
     def load() -> list[dict]:
         resp = post(
@@ -251,7 +251,7 @@ def get_varus_shops() -> list[dict]:
 
 
 def get_novus_cities() -> list[dict]:
-    """╨Ь╤Ц╤Б╤В╨░ ╨Э╨╛╨▓╤Г╤Б╨░ ╨╖ ID, ╤П╨║╤Ц ╨┐╤А╨╕╨╣╨╝╨░╤Ф API ╤Б╨┐╨╕╤Б╨║╤Г ╨╝╨░╨│╨░╨╖╨╕╨╜╤Ц╨▓."""
+    """Міста Новуса з ID, які приймає API списку магазинів."""
 
     def load() -> list[dict]:
         resp = get(NOVUS_HOME_URL)
@@ -259,26 +259,26 @@ def get_novus_cities() -> list[dict]:
             r'"cityList"\s*:\s*(\{.*?\})\s*,\s*"shopList"', resp.text, re.DOTALL
         )
         if not match:
-            return [{"id": "1", "name": "╨Ъ╨╕╤Ч╨▓"}]
+            return [{"id": "1", "name": "Київ"}]
         try:
             items = json.loads(match.group(1)).get("items") or []
         except (ValueError, AttributeError):
-            return [{"id": "1", "name": "╨Ъ╨╕╤Ч╨▓"}]
+            return [{"id": "1", "name": "Київ"}]
         cities = [
             {"id": str(item.get("entity_id")), "name": str(item.get("name") or "")}
             for item in items
             if item.get("entity_id")
         ]
-        return cities or [{"id": "1", "name": "╨Ъ╨╕╤Ч╨▓"}]
+        return cities or [{"id": "1", "name": "Київ"}]
 
     return _cached(("novus_cities",), load)
 
 
 def get_novus_shops(lat: float | None = None, lon: float | None = None) -> list[dict]:
-    """╨Ь╨░╨│╨░╨╖╨╕╨╜╨╕ ╨Э╨╛╨▓╤Г╤Б╨░ ╨╖ ╨║╨╛╨╛╤А╨┤╨╕╨╜╨░╤В╨░╨╝╨╕.
+    """Магазини Новуса з координатами.
 
-    ╨Я╨╛╨▒╨╗╨╕╨╖╤Г ╨Ъ╨╕╤Ф╨▓╨░ ╨╖╨░╨┐╨╕╤В╤Г╤Ф╨╝╨╛ ╤В╤Ц╨╗╤М╨║╨╕ `cityId=1`, ╨▒╨╛ ╤Ж╨╡ ╨╛╤Б╨╜╨╛╨▓╨╜╨░ ╨░╤Г╨┤╨╕╤В╨╛╤А╤Ц╤П
-    ╨▒╨╛╤В╨░ ╨╣ ╨┐╨╡╤А╤И╨╕╨╣ ╤Е╨╛╨╗╨╛╨┤╨╜╨╕╨╣ ╨╖╨░╨┐╨╕╤В ╤Ц╨╜╨░╨║╤И╨╡ ╤В╤А╨╕╨▓╨░╤Ф ╨╜╨░╨┤╤В╨╛ ╨┤╨╛╨▓╨│╨╛.
+    Поблизу Києва запитуємо тільки `cityId=1`, бо це основна аудиторія
+    бота й перший холодний запит інакше триває надто довго.
     """
 
     kyiv_only = (
@@ -304,8 +304,8 @@ def get_novus_shops(lat: float | None = None, lon: float | None = None) -> list[
                 if payload.get("errors"):
                     return []
                 rows = (payload.get("data") or {}).values()
-            except Exception as exc:  # noqa: BLE001 тАФ ╨╛╨┤╨╜╨╡ ╨╝╤Ц╤Б╤В╨╛ ╨╜╨╡ ╨▒╨╗╨╛╨║╤Г╤Ф ╤Ц╨╜╤И╤Ц
-                LOG.warning(f"[novus] ╨Э╨╡ ╨▓╨┤╨░╨╗╨╛╤Б╤П ╨╛╤В╤А╨╕╨╝╨░╤В╨╕ ╨╝╨░╨│╨░╨╖╨╕╨╜╨╕ {city.get('name')}: {exc}")
+            except Exception as exc:  # noqa: BLE001 — одне місто не блокує інші
+                LOG.warning(f"[novus] Не вдалося отримати магазини {city.get('name')}: {exc}")
                 return []
             city_shops: list[dict] = []
             for row in rows:
@@ -331,7 +331,7 @@ def get_novus_shops(lat: float | None = None, lon: float | None = None) -> list[
             return city_shops
 
         cities = (
-            [{"id": "1", "name": "╨Ъ╨╕╤Ч╨▓"}]
+            [{"id": "1", "name": "Київ"}]
             if kyiv_only
             else get_novus_cities()
         )
@@ -355,7 +355,7 @@ def resolve_location(
     lon: float | str | None = None,
     address: str = "",
 ) -> dict:
-    """╨Я╤А╨╕╨▓╨╡╤Б╤В╨╕ ╨│╨╡╨╛/╨░╨┤╤А╨╡╤Б╤Г ╨┤╨╛ ╨║╨╛╨╛╤А╨┤╨╕╨╜╨░╤В ╤Ц ╨╜╨░╨╣╨▒╨╗╨╕╨╢╤З╨╛╨│╨╛ ╨▓╤Ц╨┤╨┤╤Ц╨╗╨╡╨╜╨╜╤П."""
+    """Привести гео/адресу до координат і найближчого відділення."""
     address = str(address or "").strip()[:200]
     try:
         lat_f = float(lat) if lat not in (None, "") else None
@@ -382,7 +382,7 @@ def resolve_location(
         "branch": branches[0] if branches else None,
         "branches": branches,
     }
-    # ╨Ф╨╗╤П ╨║╨╛╨╢╨╜╨╛╤Ч ╨╝╨╡╤А╨╡╨╢╤Ц ╨▓╨╕╨▒╨╕╤А╨░╤Ф╨╝╨╛ ╨╜╨░╨╣╨▒╨╗╨╕╨╢╤З╨╕╨╣ ╨╝╨░╨│╨░╨╖╨╕╨╜ ╤Б╨░╨╝╨╡ ╨╖╨░ ╤Ч╤Ч ╨┤╨░╨╜╨╕╨╝╨╕.
+    # Для кожної мережі вибираємо найближчий магазин саме за її даними.
     def nearest_from(getter: Callable[[], list[dict]]) -> dict | None:
         shops = getter()
         return _nearest_item(shops, lat_f, lon_f) if shops else None
@@ -397,7 +397,7 @@ def resolve_location(
     ):
         try:
             result[key] = finder()
-        except Exception as exc:  # noqa: BLE001 тАФ ╨╗╨╛╨║╨░╤Ж╤Ц╤П ╨╛╨┤╨╜╤Ц╤Ф╤Ч ╨╝╨╡╤А╨╡╨╢╤Ц ╨╜╨╡ ╨▒╨╗╨╛╨║╤Г╤Ф ╨┐╨╛╤И╤Г╨║
-            LOG.warning(f"[{key}] ╨Э╨╡ ╨▓╨┤╨░╨╗╨╛╤Б╤П ╨▓╨╕╨▒╤А╨░╤В╨╕ ╨╜╨░╨╣╨▒╨╗╨╕╨╢╤З╨╕╨╣ ╨╝╨░╨│╨░╨╖╨╕╨╜: {exc}")
+        except Exception as exc:  # noqa: BLE001 — локація однієї мережі не блокує пошук
+            LOG.warning(f"[{key}] Не вдалося вибрати найближчий магазин: {exc}")
             result[key] = None
     return result
